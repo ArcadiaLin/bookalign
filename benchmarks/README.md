@@ -7,6 +7,7 @@ uv run python -m bookalign.benchmark benchmarks/mini.json --engine index
 uv run python -m bookalign.benchmark benchmarks/mini.json --engine length
 uv run python -m bookalign.benchmark benchmarks/mini.json --engine length-rules --stride 0
 uv run python -m bookalign.benchmark benchmarks/mini.json --engine length-rules --output out/mini.json
+uv run python -m bookalign.benchmark benchmarks/mini.json --engine length-anchors --output out/anchors.json
 ```
 
 [mini.json](mini.json) 包含 12 个原创的英中、日中短例，覆盖增删、拆合、对白和两侧段落数相同的连续错位。样本用于调试，不能据此估计真实书籍的准确率。默认每 32 步在平稳区抽检最多 8 步。`--stride 0` 关闭抽检。疑点窗口互不重叠，每窗默认给出 5 条候选路径，含当前路径。用 `--candidates 2` 至 `12` 改数量，用 `--cost-only` 关闭额外的单边增删候选。
@@ -94,3 +95,29 @@ uv run python -m benchmarks.review_budget --suite benchmarks/mini.json --cache-d
 | 250 | 130 | 32 | 72 | 1 |
 
 在最后一行预算下，把扰动平移 13 段后，英中和日中分别剩 55、29 段，说明结果对位置敏感。旧的 8 步上限会切断部分可修窗口。将疑点窗口扩大到 12 步后，按原 8 步方案的请求字节总量封顶（英中 827,908 字节、日中 489,723 字节），默认位置剩余错配分别从 102 降到 87、从 22 降到 12。不能把这组开发数据外推到新作品。
+
+### 共有词和汉字的效果
+
+`length-anchors` 在 `length-rules` 上加入可选的[低频词与汉字证据](../bookalign/align/anchors.py)。在章内按出现段数降权，每侧最多出现 6 段。仅保留两侧互为唯一最佳且靠近对角线的候选。线索只影响路径代价，不锁死匹配。无共同字符的书不容易获益。
+
+下表是实际的本地程序输出，全部为 **0 次 DM 请求**。日中、英中历史回放使用 `--offset 0`。德法使用原有 Text+Berg 句级标注，分母去掉 4 个无标注原文句。
+
+| 样本 | 原文数 | 纯长度错配 | 加规则 | 加规则和锚点 |
+| --- | ---: | ---: | ---: | ---: |
+| 原创短例 | 56 | 18 | 11 | 6 |
+| 日中原排版 | 1,452 | 7 | 7 | 5 |
+| 日中等量删增 | 1,452 | 74 | 74 | 34 |
+| 日中拆合 | 1,424 | 11 | 11 | 11 |
+| 英中等量删增 | 2,619 | 235 | 218 | 218 |
+| 德法句级标注 | 987 | 227 | 194 | 183 |
+
+日中等量删增的净改善 40 段，包含修对 47 段、改错 7 段。固定参数后平移 3、7、16 段，错配分别从 91、73、65 降到 43、39、41。同位置的日中拆合分别从 9、10、9 变为 12、9、7。英中三种场景在这些位置均未受锚点影响。它们是同两部作品上的位置复测，尚无独立留出书籍。可用 `--engine length-anchors` 重新跑预算曲线。
+
+### 德法句级交叉检查
+
+```sh
+uv run python -m benchmarks.textberg
+uv run --with numpy python -m benchmarks.textberg --vendor-f1 --output out/textberg.json
+```
+
+使用[仓库内 Bertalign 附带的 Text+Berg](../bookalign/vendor/bertalign/README.md#batch-processing--evaluation) 7 份德法文本和配对标注，保留非连续关系及重复索引的对应并集。空对应表示显式删增，未标元素单列。可选的原版评分脚本还会按整组配对计分。三种方案的严格 F1 依次为 0.756、0.789、0.793，最长原文错位为 30、22、22 句。该语料已用于规则开发。测试目录不打入 wheel。

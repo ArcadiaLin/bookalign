@@ -75,6 +75,7 @@ def align_segments(
         target_lang=target_lang,
         granularity=granularity,
         score_kind=getattr(engine, 'score_kind', 'unknown'),
+        aligner_name=getattr(engine, 'name', ''),
     )
 
 

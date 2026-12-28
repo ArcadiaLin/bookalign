@@ -12,7 +12,7 @@ from time import perf_counter
 from bookalign.align.aligner import build_aligned_pairs
 from bookalign.align.bertalign_adapter import BertalignAdapter
 from bookalign.align.path import Steps, decode, encode, spans
-from bookalign.align.length import LengthAligner
+from bookalign.align.length import CPU_ALIGNERS, LengthAligner
 from bookalign.align.windows import Window, review_windows
 from bookalign.align.links import link_options, path_from_links
 from bookalign.api import get_chapter_records, load_extraction_json
@@ -223,9 +223,8 @@ def evaluate(
             prediction = _index_baseline(n, m)
         elif engine == "bertalign":
             prediction = _bertalign(case, model_path, device)
-        elif engine in ("length", "length-rules"):
-            rules = engine == "length-rules"
-            analysis = LengthAligner(rules=rules).analyze(case.source, case.target)
+        elif engine in CPU_ALIGNERS:
+            analysis = LengthAligner.from_name(engine).analyze(case.source, case.target)
             prediction = analysis.steps
         else:
             raise ValueError(f"Unknown engine {engine}")
@@ -233,7 +232,7 @@ def evaluate(
         if analysis is not None or (engine == "bertalign" and predictions is None):
             windows = review_windows(
                 case.source, case.target, prediction, analysis.margins if analysis else None,
-                rules=engine != "length",
+                rules=engine != "length", anchors=engine == "length-anchors",
                 stride=stride, candidates=candidates, diverse=diverse,
             )
             _review_coverage(row, windows, case)
@@ -250,7 +249,7 @@ def evaluate(
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("suite", type=Path)
-    parser.add_argument("--engine", choices=("index", "length", "length-rules", "bertalign"), default="index")
+    parser.add_argument("--engine", choices=("index", *CPU_ALIGNERS, "bertalign"), default="index")
     parser.add_argument("--model-path", type=Path, help="Local model directory for Bertalign")
     parser.add_argument("--device", default="cpu", help="Device for the optional Bertalign benchmark")
     parser.add_argument("--stride", type=int, default=32, help="Set 0 to disable spot checks")

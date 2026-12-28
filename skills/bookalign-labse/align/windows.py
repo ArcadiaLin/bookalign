@@ -8,6 +8,7 @@ from statistics import median
 from itertools import zip_longest
 
 from align.length import LengthCosts
+from align.anchors import lexical_anchors
 from align.path import Steps, encode, spans
 
 
@@ -78,6 +79,7 @@ def _intervals(flags: dict, total: int, stride: int):
 def review_windows(
     source: list[str], target: list[str], steps: Steps, margins: tuple[float, ...] | None,
     *, rules: bool, stride: int = 32, candidates: int = 5, diverse: bool = True,
+    anchors: bool = False,
 ) -> list[Window]:
     """Return half-open coordinates relative to one chapter or explicit slice."""
     if stride != 0 and stride < 6:
@@ -95,6 +97,7 @@ def review_windows(
         raise ValueError("Path does not cover the provided window")
     threshold = max(0.6, median(margins) * 0.25) if margins else 0.0
     model = LengthCosts(source, target, rules=rules)
+    hints = lexical_anchors(source, target) if anchors else {}
     flags = {}
     for index, (a, b) in enumerate(steps):
         if not (a and b):
@@ -115,8 +118,9 @@ def review_windows(
         original = steps[start:stop]
         options = (original,)
         if 0 < k - i <= 32 and 0 < l - j <= 32:
+            local_hints = {x - i: (hints[x][0] - j, hints[x][1]) for x in range(i, k) if x in hints}
             local = LengthCosts(source[i:k], target[j:l], rules=rules, ratio=model.ratio,
-                                use_questions=model.use_questions)
+                                use_questions=model.use_questions, anchors=local_hints)
             options = _candidate_paths(local, original, candidates, diverse)
         priority = 0.0 if margins is None else min(margins[start:stop])
         result.append(Window(start, stop, i, k, j, l, reasons, options, priority))

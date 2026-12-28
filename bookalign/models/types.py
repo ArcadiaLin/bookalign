@@ -97,6 +97,7 @@ class AlignmentResult:
     retained_target_segments: list[Segment] = field(default_factory=list)
     # Legacy results use fixed adapter scores, never assume a probability.
     score_kind: str = 'unknown'
+    aligner_name: str = ''
 
 
 @dataclass

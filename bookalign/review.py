@@ -74,7 +74,9 @@ def plan_reviews(alignment: AlignmentResult, *, stride: int = 32, candidates: in
         right = [s.text for p in pairs for s in p.target]
         steps = tuple((len(p.source), len(p.target)) for p in pairs)
         margins = tuple(p.score for p in pairs) if alignment.score_kind == "path_margin" else None
-        for window in review_windows(left, right, steps, margins, rules=True, stride=stride, candidates=candidates):
+        for window in review_windows(left, right, steps, margins, rules=alignment.aligner_name != "length",
+                                     stride=stride, candidates=candidates,
+                                     anchors=alignment.aligner_name == "length-anchors"):
             tasks.append(ReviewTask(start, left, right, window))
     return tasks
 

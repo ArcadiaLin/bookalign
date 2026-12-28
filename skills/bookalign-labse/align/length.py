@@ -14,8 +14,11 @@ import re
 import unicodedata
 
 from align.base import BaseAligner
+from align.anchors import Anchors, lexical_anchors
 from align.path import Steps, spans
 
+
+CPU_ALIGNERS = ("length", "length-rules", "length-anchors")
 
 # Negative log priors favour a single pair over merges and omissions.
 _MOVES = (
@@ -65,10 +68,12 @@ class LengthCosts:
     def __init__(
         self, source: list[str], target: list[str], *, rules: bool,
         ratio: float | None = None, use_questions: bool | None = None,
+        anchors: Anchors | None = None,
     ):
         self.n, self.m = len(source), len(target)
         self.src, self.tgt = _features(source), _features(target)
         self.rules = rules
+        self.anchors = anchors or {}
         # Editions can mark questions very differently. Ignore this cue when
         # fewer than two thirds could possibly match across the whole slice.
         if use_questions is None:
@@ -102,6 +107,13 @@ class LengthCosts:
                 score += 1.0
             if left.addition != right.addition:
                 score += 6.0
+            if self.anchors:
+                # The path stays free to ignore a false friend. Discount
+                # many-to-many groups that could capture an anchor by chance.
+                for row in range(i, i + a):
+                    anchor = self.anchors.get(row)
+                    if anchor and j <= anchor[0] < j + b:
+                        score -= 4 * anchor[1] / (a + b)
         return score
 
     def moves(self, i: int, j: int, lo: list[int], hi: list[int]):
@@ -205,15 +217,25 @@ class LengthAligner(BaseAligner):
     score_kind = "path_margin"
     granularity = "paragraph"
 
-    def __init__(self, *, rules: bool = False, band: int = 24, max_cells: int = 4_000_000):
+    def __init__(self, *, rules: bool = False, anchors: bool = False,
+                 band: int = 24, max_cells: int = 4_000_000):
         if type(band) is not int or type(max_cells) is not int or band < 1 or max_cells < 1:
             raise ValueError("band and max_cells must be positive")
-        self.rules = rules
+        self.rules = rules or anchors
+        self.anchors = anchors
+        self.name = "length-anchors" if anchors else ("length-rules" if rules else "length")
         self.band = band
         self.max_cells = max_cells
 
+    @classmethod
+    def from_name(cls, name: str) -> LengthAligner:
+        if name not in CPU_ALIGNERS:
+            raise ValueError(f"Unknown length aligner: {name}")
+        return cls(rules=name != "length", anchors=name == "length-anchors")
+
     def analyze(self, source: list[str], target: list[str]) -> LengthAnalysis:
-        model = LengthCosts(source, target, rules=self.rules)
+        hints = lexical_anchors(source, target) if self.anchors else None
+        model = LengthCosts(source, target, rules=self.rules, anchors=hints)
         if not source or not target:
             steps = ((1, 0),) * len(source) + ((0, 1),) * len(target)
             cost = sum(model.cost(i, j, 4 if source else 5) for i, _, j, _ in spans(steps))

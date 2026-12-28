@@ -9,6 +9,7 @@ PACKAGE = ROOT / "bookalign"
 SKILL = ROOT / "skills" / "bookalign-labse"
 SHARED = (
     "align/aligner.py",
+    "align/anchors.py",
     "align/base.py",
     "align/length.py",
     "align/links.py",

@@ -11,7 +11,7 @@ from random import Random
 
 from benchmarks.replay_examples import EXAMPLES, ROOT, cases_from_book
 from bookalign.align.aligner import align_segments
-from bookalign.align.length import LengthAligner
+from bookalign.align.length import CPU_ALIGNERS, LengthAligner
 from bookalign.align.path import Steps, decode
 from bookalign.benchmark import Case, correspondences, differences, load_suite, measure, reference_links, summarize
 from bookalign.decision_session import DecisionSession, JevBackend
@@ -28,7 +28,7 @@ class _Chapter:
     errors: set[int]
 
 
-def _plan(cases: list[Case], stride: int):
+def _plan(cases: list[Case], stride: int, engine: str):
     chapters = {}
     tasks = []
     offset = 0
@@ -37,7 +37,7 @@ def _plan(cases: list[Case], stride: int):
             [Segment(t, "", 0, i, None) for i, t in enumerate(case.source)],
             [Segment(t, "", 0, i, None) for i, t in enumerate(case.target)],
             source_lang=case.language, target_lang=case.target_language,
-            granularity="paragraph", aligner=LengthAligner(rules=True),
+            granularity="paragraph", aligner=LengthAligner.from_name(engine),
         )
         path = tuple((len(p.source), len(p.target)) for p in result.pairs)
         # Freeze a single closest full reference before evaluating the windows.
@@ -83,11 +83,11 @@ def _score(chapters, edits) -> dict:
 def curve(
     cases: list[Case], *, mode: str = "links", stride: int = 32, caps: list[int] | None = None,
     cache_dir: Path | None = None, threshold: float = 0.85, shuffle_seed: int | None = None,
-    max_bytes: int | None = None,
+    max_bytes: int | None = None, engine: str = "length-rules",
 ) -> dict:
     if not cases or mode not in ("links", "paths") or not 0.5 < threshold <= 1:
         raise ValueError("Expected cases, a valid mode and a threshold in (0.5, 1]")
-    chapters, tasks = _plan(cases, stride)
+    chapters, tasks = _plan(cases, stride, engine)
     if shuffle_seed is not None:
         Random(shuffle_seed).shuffle(tasks)
     n = sum(len(c.source) for c in cases)
@@ -138,7 +138,7 @@ def curve(
         })
     return {
         "evaluation": "cache_replay" if replay else "oracle_reachable",
-        "mode": mode, "stride": stride, "shuffle_seed": shuffle_seed, "max_bytes": max_bytes,
+        "mode": mode, "engine": engine, "stride": stride, "shuffle_seed": shuffle_seed, "max_bytes": max_bytes,
         "threshold": threshold if replay else None, "live_requests": 0, "eligible_windows": len(candidates),
         "rows": rows,
     }
@@ -157,6 +157,7 @@ def main():
     parser.add_argument("--stride", type=int, default=32)
     parser.add_argument("--max-bytes", type=int, help="Also cap total serialized request bytes, not tokens")
     parser.add_argument("--mode", choices=("links", "paths"), default="links")
+    parser.add_argument("--engine", choices=CPU_ALIGNERS, default="length-rules")
     parser.add_argument("--shuffle-seed", type=int, help="Shuffle the same eligible windows to compare scheduling")
     parser.add_argument("--output", type=Path)
     args = parser.parse_args()
@@ -165,7 +166,8 @@ def main():
         parser.error("Choose a separate report path")
     cases = load_suite(path) if args.suite else cases_from_book(path, args.example, args.scenario, args.offset)
     result = curve(cases, mode=args.mode, stride=args.stride, caps=args.caps, cache_dir=args.cache_dir,
-                   threshold=args.threshold, shuffle_seed=args.shuffle_seed, max_bytes=args.max_bytes)
+                   threshold=args.threshold, shuffle_seed=args.shuffle_seed, max_bytes=args.max_bytes,
+                   engine=args.engine)
     if args.example:
         result.update(example=args.example, scenario=args.scenario, offset=args.offset)
     if args.output:

@@ -16,7 +16,6 @@ from bookalign.epub.builder import (
     build_bilingual_epub,
     build_bilingual_epub_on_source_layout,
 )
-from bookalign.epub.audit import audit_epub
 from bookalign.epub.reader import read_epub
 from bookalign.models.types import AlignmentResult, Segment
 from bookalign.slices import align_from_slice_plan, inspect_alignment
@@ -82,6 +81,7 @@ def align_extracted_chapters(
         target_lang=target_lang,
         granularity=granularity,
         score_kind=getattr(engine, 'score_kind', 'unknown'),
+        aligner_name=getattr(engine, 'name', ''),
         retained_source_segments=_collect_retained(source_chapters, matched_source_spine_idxs, 'source'),
         retained_target_segments=_collect_retained(target_chapters, matched_target_spine_idxs, 'target'),
     )
@@ -624,10 +624,13 @@ def run_bilingual_epub_pipeline(
         extract_mode=extract_mode,
     )
     if report_path is not None:
+        from bookalign.epub.audit import audit_epub
+
         audit = audit_epub(output_path)
         report = {
             'pair_count': len(alignment.pairs), 'locked_pairs': sum(p.locked for p in alignment.pairs),
-            'score_kind': alignment.score_kind, 'granularity': alignment.granularity, 'coverage': coverage,
+            'score_kind': alignment.score_kind, 'aligner_name': alignment.aligner_name,
+            'granularity': alignment.granularity, 'coverage': coverage,
             'epub': {k: v for k, v in audit.items() if k != 'issues'},
         }
         path = Path(report_path)

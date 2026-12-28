@@ -11,7 +11,7 @@ from _bootstrap import ensure_skill_root
 ensure_skill_root()
 
 from align.bertalign_adapter import BertalignAdapter  # noqa: E402
-from align.length import LengthAligner  # noqa: E402
+from align.length import CPU_ALIGNERS, LengthAligner  # noqa: E402
 from epub.audit import audit_epub  # noqa: E402
 from production import run_bilingual_production, write_json  # noqa: E402
 import service  # noqa: E402
@@ -33,7 +33,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--source-lang", default="ja", help="Source language code. Default: ja")
     parser.add_argument("--target-lang", default="zh", help="Target language code. Default: zh")
-    parser.add_argument("--aligner", choices=("bertalign", "length", "length-rules"), default="bertalign")
+    parser.add_argument("--aligner", choices=("bertalign", *CPU_ALIGNERS), default="bertalign")
     parser.add_argument(
         "--slice-plan-json",
         type=Path,
@@ -110,7 +110,7 @@ def main() -> None:
     if args.alignment_json_input is None and args.aligner != "bertalign":
         if args.model_backend != "local":
             raise SystemExit("Length alignment is local only")
-        aligner = LengthAligner(rules=args.aligner == "length-rules")
+        aligner = LengthAligner.from_name(args.aligner)
     elif args.alignment_json_input is None:
         aligner = BertalignAdapter(
             model_name=args.model_name,

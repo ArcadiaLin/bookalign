@@ -111,7 +111,7 @@ def main():
         for scenario in ("unchanged", "shift", "join"):
             cases = cases_from_book(path, language, scenario, args.offset)
             results = {}
-            for engine in ("index", "length", "length-rules"):
+            for engine in ("index", "length", "length-rules", "length-anchors"):
                 report = evaluate(cases, engine, stride=args.stride)
                 summary = report["summary"]
                 results[engine] = {**summary, "seconds": report["elapsed_seconds"]}

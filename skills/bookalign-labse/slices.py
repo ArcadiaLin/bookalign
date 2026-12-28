@@ -290,6 +290,7 @@ def align_from_slice_plan(
         )
         combined.pairs.extend(replace(pair, job_id=job_id) for pair in result.pairs)
         combined.score_kind = result.score_kind
+        combined.aligner_name = result.aligner_name
         combined.retained_source_segments.extend(src.retained)
         combined.retained_target_segments.extend(tgt.retained)
         jobs.append({
