@@ -189,7 +189,6 @@ def _segment_extraction_decision(
 
 
 def _classify_paratext_kind(element, text: str, config: TagFilterConfig) -> tuple[str, str]:
-    lower = text.casefold()
     classes = set(element.get('class', '').split())
     element_id = element.get('id', '')
 
@@ -210,6 +209,10 @@ def _classify_paratext_kind(element, text: str, config: TagFilterConfig) -> tupl
     if re.search(r'(copyright|license|colophon|isbn)', element_id, re.IGNORECASE):
         return 'metadata', 'metadata_id'
 
+    if not config.apply_segment_heuristics:
+        return 'body', ''
+
+    lower = text.casefold()
     if any(re.search(pattern, lower, re.IGNORECASE) for pattern in config.skip_text_patterns):
         return 'metadata', 'skip_text_pattern'
     if any(re.search(pattern, text, re.IGNORECASE) for pattern in config.skip_line_patterns):
@@ -714,13 +717,15 @@ def _iter_readable_text_parts(
 def _collect_text_spans(element, tree, config: TagFilterConfig) -> list[TextSpan]:
     """Collect normalized readable text spans for *element*."""
 
-    spans: list[TextSpan] = []
-    for span in _iter_readable_text_parts(element, tree, config):
-        _append_span(spans, span)
-    return _prune_noise_spans(spans, config)
+    raw_spans = list(_iter_readable_text_parts(element, tree, config))
+    return _normalize_readable_spans(raw_spans, config)
 
 
 def _prune_noise_spans(spans: list[TextSpan], config: TagFilterConfig) -> list[TextSpan]:
+    return _normalize_readable_spans(spans, config)
+
+
+def _normalize_readable_spans(spans: list[TextSpan], config: TagFilterConfig) -> list[TextSpan]:
     if not spans:
         return spans
 
@@ -730,8 +735,12 @@ def _prune_noise_spans(spans: list[TextSpan], config: TagFilterConfig) -> list[T
         if _should_drop_standalone_span(spans, idx, text, config):
             continue
         kept.append(span)
+    return _collapse_spans(kept)
+
+
+def _collapse_spans(spans: Iterable[TextSpan]) -> list[TextSpan]:
     collapsed: list[TextSpan] = []
-    for span in kept:
+    for span in spans:
         _append_span(collapsed, _clone_span(span))
     return collapsed
 

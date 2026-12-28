@@ -263,7 +263,7 @@ def build_tag_filter_config(extract_mode: str = 'filtered_preserve') -> TagFilte
         skip_classes=set(),
         skip_rules=[],
         policies=_filtered_preserve_policies(),
-        apply_segment_heuristics=False,
+        apply_segment_heuristics=True,
     )
 
 

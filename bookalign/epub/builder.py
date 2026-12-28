@@ -4,26 +4,26 @@ from __future__ import annotations
 
 from collections import defaultdict
 from copy import deepcopy
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
+from itertools import groupby
 import html
 from pathlib import Path, PurePosixPath
 import posixpath
 import re
+from urllib.parse import unquote, urlsplit
 
 from ebooklib import epub
 from lxml import etree
 
+from bookalign.epub import STYLE_TRANSLATIONS
 from bookalign.epub.cfi import parse_item_xml, resolve_cfi
 from bookalign.epub.extractor import (
     _build_span_boundaries,
     _iter_readable_text_parts,
-    _needs_inter_span_space,
-    _normalize_fragment,
-    _should_drop_standalone_span,
+    _normalize_readable_spans,
     _trim_spans,
 )
 from bookalign.epub.reader import get_metadata, get_spine_documents
-from bookalign.epub.sentence_splitter import SentenceSplitter
 from bookalign.epub.tag_filters import TagFilterConfig, build_tag_filter_config
 from bookalign.models.types import AlignmentResult, AlignedPair, Segment, TextSpan
 
@@ -106,6 +106,10 @@ class SourceLayoutBuilderConfig:
     note_ref_doc_map: dict[str, str] = field(default_factory=dict)
     retained_doc_name: str = 'xhtml/bookalign-note-target.xhtml'
     retained_extra_doc_name: str = 'xhtml/bookalign-retained-extra.xhtml'
+    include_note_appendix: bool = True
+    include_extra_target_appendix: bool = True
+    indent_chinese_paragraphs: bool = STYLE_TRANSLATIONS
+    chinese_paragraph_indent: str = '  '
 
 
 @dataclass
@@ -130,6 +134,13 @@ class _TextSlotKey:
     owner_path: tuple[int, ...]
     source_kind: str
     text_node_index: int
+
+
+@dataclass(frozen=True)
+class _PreparedPair:
+    source_segments: list[Segment]
+    target_segments: list[Segment]
+    target_text: str
 
 
 def _toc_entries(toc) -> tuple:
@@ -199,6 +210,10 @@ body rt {
   text-align: left;
   text-indent: 0;
 }}
+.bookalign-translation-block[lang|="zh"],
+.bookalign-retained-target-block[lang|="zh"] {{
+  text-indent: 2em;
+}}
 .bookalign-note-ref-marker {{
   display: inline-block;
   margin-left: 0.08em;
@@ -228,21 +243,29 @@ def build_bilingual_epub(
         uid='bilingual-css',
         file_name='styles/bilingual.css',
         media_type='text/css',
-        content=_BILINGUAL_CSS.encode('utf-8'),
+        content=(_BILINGUAL_CSS + (
+            '.target-sentence { text-indent: 2em; }'
+            if STYLE_TRANSLATIONS and alignment.target_lang.lower().startswith('zh') else ''
+        )).encode('utf-8'),
     )
     out_book.add_item(css_item)
 
     source_docs = {spine_idx: doc for spine_idx, doc in get_spine_documents(source_book)}
     target_docs = {spine_idx: doc for spine_idx, doc in get_spine_documents(target_book)}
     pairs_by_chapter: dict[int, list[AlignedPair]] = defaultdict(list)
+    # A translation-only step lives between its source neighbours, even
+    # when a preface has shifted all the target spine indices.
+    chapter_idx = next((p.source[0].chapter_idx for p in alignment.pairs if p.source), None)
     for pair in alignment.pairs:
-        chapter_idx = _pair_chapter_index(pair)
-        if chapter_idx is None:
-            continue
-        pairs_by_chapter[chapter_idx].append(pair)
+        if pair.source:
+            chapter_idx = pair.source[0].chapter_idx
+        if chapter_idx is not None:
+            pairs_by_chapter[chapter_idx].append(pair)
+        elif pair.target:
+            pairs_by_chapter[pair.target[0].chapter_idx].append(pair)
 
     chapter_items: list[epub.EpubHtml] = []
-    for display_idx, chapter_idx in enumerate(sorted(pairs_by_chapter), start=1):
+    for display_idx, chapter_idx in enumerate(pairs_by_chapter, start=1):
         chapter_title = _chapter_title(
             source_docs.get(chapter_idx),
             target_docs.get(chapter_idx),
@@ -251,6 +274,7 @@ def build_bilingual_epub(
         chapter_html = _build_chapter_html(
             chapter_title=chapter_title,
             pairs=pairs_by_chapter[chapter_idx],
+            target_lang=alignment.target_lang,
         )
 
         chapter_item = epub.EpubHtml(
@@ -282,6 +306,8 @@ def build_bilingual_epub_on_source_layout(
     emit_translation_metadata: bool = False,
     normalize_vertical_punctuation: bool = True,
     extract_mode: str = 'filtered_preserve',
+    include_note_appendix: bool = True,
+    include_extra_target_appendix: bool = True,
 ) -> None:
     """Write translations back into the source EPUB layout using source CFI anchors.
 
@@ -295,6 +321,7 @@ def build_bilingual_epub_on_source_layout(
     if writeback_mode not in {'paragraph', 'inline'}:
         raise ValueError(f'Unsupported writeback_mode: {writeback_mode}')
 
+    alignment = _scope_duplicate_anchors(alignment, target_book)
     config = SourceLayoutBuilderConfig(
         source_lang=alignment.source_lang,
         target_lang=alignment.target_lang,
@@ -305,6 +332,8 @@ def build_bilingual_epub_on_source_layout(
         normalize_vertical_punctuation=normalize_vertical_punctuation,
         note_anchor_map=_build_note_anchor_map(alignment),
         note_ref_anchor_map=_build_note_ref_anchor_map(alignment),
+        include_note_appendix=include_note_appendix,
+        include_extra_target_appendix=include_extra_target_appendix,
     )
     css_item = _ensure_css_item(
         source_book,
@@ -317,10 +346,6 @@ def build_bilingual_epub_on_source_layout(
         source_book.set_direction('ltr')
 
     docs = {spine_idx: doc for spine_idx, doc in get_spine_documents(source_book)}
-    injections_by_chapter = _collect_paragraph_injections(
-        alignment,
-        target_lang=alignment.target_lang,
-    )
 
     for doc in docs.values():
         root = _parse_raw_document_xml(doc)
@@ -352,71 +377,15 @@ def _collect_paragraph_injections(
     target_lang: str,
 ) -> dict[int, list[_ParagraphInjection]]:
     buckets: dict[tuple[int, int], _ParagraphInjection] = {}
-    pending_target_only: list[str] = []
-    last_key: tuple[int, int] | None = None
-    sequence = 0
-
-    for pair in alignment.pairs:
-        target_segments = sorted(
-            pair.target,
-            key=lambda segment: (
-                segment.chapter_idx,
-                segment.paragraph_idx,
-                segment.sentence_idx or 0,
-            ),
+    for sequence, prepared in enumerate(_anchored_pairs(alignment)):
+        anchor = prepared.source_segments[-1]
+        key = _paragraph_anchor_key(anchor)
+        injection = buckets.setdefault(
+            key,
+            _ParagraphInjection(anchor.chapter_idx, anchor.paragraph_idx, anchor.paragraph_cfi or anchor.cfi, sequence),
         )
-        target_text = _join_segment_texts(pair.target)
-        if pair.source:
-            source_segments = sorted(
-                pair.source,
-                key=lambda segment: (
-                    segment.chapter_idx,
-                    segment.paragraph_idx,
-                    segment.sentence_idx or 0,
-                ),
-            )
-            anchor = source_segments[-1]
-            key = (anchor.chapter_idx, anchor.paragraph_idx)
-            injection = buckets.setdefault(
-                key,
-                _ParagraphInjection(
-                    chapter_idx=anchor.chapter_idx,
-                    paragraph_idx=anchor.paragraph_idx,
-                    paragraph_cfi=anchor.paragraph_cfi or anchor.cfi,
-                    sequence=sequence,
-                ),
-            )
-            if pending_target_only:
-                for pending in pending_target_only:
-                    _append_translation_text(injection.target_texts, pending)
-                pending_target_only.clear()
-            _append_translation_text(injection.target_texts, target_text)
-            injection.target_segments.extend(target_segments)
-            last_key = key
-            sequence += 1
-            continue
-
-        if not target_text:
-            continue
-        if last_key is None:
-            pending_target_only.append(target_text)
-            continue
-        _append_translation_text(buckets[last_key].target_texts, target_text)
-        buckets[last_key].target_segments.extend(target_segments)
-
-    if pending_target_only and buckets:
-        first_key = min(
-            buckets,
-            key=lambda item: (
-                buckets[item].chapter_idx,
-                buckets[item].paragraph_idx,
-                buckets[item].sequence,
-            ),
-        )
-        buckets[first_key].target_texts = [
-            *pending_target_only,
-            *buckets[first_key].target_texts,
-        ]
+        _append_translation_text(injection.target_texts, prepared.target_text)
+        injection.target_segments.extend(prepared.target_segments)
 
     injections_by_chapter: dict[int, list[_ParagraphInjection]] = defaultdict(list)
     for injection in buckets.values():
@@ -437,6 +406,49 @@ def _resolve_source_layout_strategy(config: SourceLayoutBuilderConfig):
     return strategies.get((language, config.writeback_mode)) or strategies[('*', config.writeback_mode)]
 
 
+def _anchored_pairs(alignment: AlignmentResult):
+    """Attach additions to the preceding anchor in the same translated chapter.
+
+    Leading additions go to that chapter's first anchor. Entirely unanchored
+    chapters and standalone notes are rendered in the appendices instead.
+    Keep the original alignment unmodified for review and JSON round trips.
+    """
+    first = {}
+    for index, pair in enumerate(alignment.pairs):
+        if pair.source:
+            for segment in pair.target:
+                first.setdefault(segment.chapter_idx, index)
+    targets = defaultdict(list)
+    last = {}
+    for index, pair in enumerate(alignment.pairs):
+        for segment in pair.target:
+            chapter = segment.chapter_idx
+            if pair.source:
+                last[chapter] = index
+            elif chapter not in first or _standalone_note(segment):
+                continue
+            targets[last.get(chapter, first[chapter])].append(segment)
+    for index, pair in enumerate(alignment.pairs):
+        if pair.source:
+            yield _PreparedPair(_sorted_segments(pair.source), targets[index], _join_segment_texts(targets[index]))
+
+
+def _sorted_segments(segments: list[Segment]) -> list[Segment]:
+    return sorted(segments, key=_segment_sort_key)
+
+
+def _segment_sort_key(segment: Segment) -> tuple[int, int, int]:
+    return (
+        segment.chapter_idx,
+        segment.paragraph_idx,
+        segment.sentence_idx or 0,
+    )
+
+
+def _paragraph_anchor_key(segment: Segment) -> tuple[int, int]:
+    return segment.chapter_idx, segment.paragraph_idx
+
+
 def _apply_paragraph_source_layout(
     *,
     alignment: AlignmentResult,
@@ -451,7 +463,7 @@ def _apply_paragraph_source_layout(
     for chapter_idx, injections in injections_by_chapter.items():
         doc = docs.get(chapter_idx)
         if doc is None:
-            continue
+            raise ValueError(f'Cannot write translation to missing source spine {chapter_idx}')
 
         root = _parse_raw_document_xml(doc)
         _normalize_layout_root(root, layout_direction=config.layout_direction)
@@ -469,6 +481,8 @@ def _apply_paragraph_source_layout(
                 current_doc_name=doc.get_name(),
             ):
                 changed = True
+            else:
+                raise ValueError(f'Cannot resolve source writeback in {doc.get_name()} at paragraph {injection.paragraph_idx}')
 
         if changed:
             _set_document_content(doc, root)
@@ -489,7 +503,7 @@ def _apply_inline_source_layout(
     for chapter_idx, rewrites in rewrites_by_chapter.items():
         doc = docs.get(chapter_idx)
         if doc is None:
-            continue
+            raise ValueError(f'Cannot write translation to missing source spine {chapter_idx}')
 
         root = _parse_raw_document_xml(doc)
         _normalize_layout_root(root, layout_direction=config.layout_direction)
@@ -508,56 +522,11 @@ def _apply_inline_source_layout(
                 current_doc_name=doc.get_name(),
             ):
                 changed = True
+            else:
+                raise ValueError(f'Cannot resolve source writeback in {doc.get_name()} at paragraph {rewrite.paragraph_idx}')
 
         if changed:
             _set_document_content(doc, root)
-
-
-def _append_unmatched_note_segments(
-    *,
-    alignment: AlignmentResult,
-    docs: dict[int, epub.EpubHtml],
-    config: SourceLayoutBuilderConfig,
-) -> None:
-    note_segments = _collect_unmatched_note_segments(alignment)
-    if not note_segments or not docs:
-        return
-
-    last_chapter_idx = max(docs)
-    doc = docs[last_chapter_idx]
-    root = _parse_raw_document_xml(doc)
-    _normalize_layout_root(root, layout_direction=config.layout_direction)
-    body = _find_body(root)
-    if body is None:
-        return
-
-    appendix = _make_xhtml_element(root, 'div')
-    appendix.set('class', 'bookalign-note-appendix')
-    heading = _make_xhtml_element(root, 'h2')
-    heading.text = '译注附录'
-    appendix.append(heading)
-    heading.tail = '\n'
-
-    seen: set[tuple[int, int, int | None, str]] = set()
-    for segment in note_segments:
-        key = (segment.chapter_idx, segment.paragraph_idx, segment.sentence_idx, segment.text)
-        if key in seen:
-            continue
-        seen.add(key)
-        paragraph = _make_xhtml_element(root, 'p')
-        _render_target_segments_into(
-            paragraph,
-            root=root,
-            segments=[segment],
-            config=config,
-            current_doc_name=doc.get_name(),
-        )
-        paragraph.tail = '\n'
-        appendix.append(paragraph)
-
-    appendix.tail = '\n'
-    body.append(appendix)
-    _set_document_content(doc, root)
 
 
 def _collect_retained_target_blocks(
@@ -580,10 +549,13 @@ def _collect_retained_target_blocks(
             continue
         seen.add(key)
         retained.append(segment)
+    anchored_chapters = {s.chapter_idx for p in alignment.pairs if p.source for s in p.target}
     for pair in alignment.pairs:
         if pair.source:
             continue
         for segment in pair.target:
+            if segment.chapter_idx in anchored_chapters and not _standalone_note(segment):
+                continue
             if _is_note_segment(segment) != include_notes:
                 continue
             key = (
@@ -603,6 +575,14 @@ def _is_note_segment(segment: Segment) -> bool:
     return segment.is_note_like or segment.paratext_kind == 'note_body'
 
 
+def _standalone_note(segment: Segment) -> bool:
+    # A body paragraph may itself contain a reference. Older JSON sometimes
+    # identifies a note only by the return link inside its original HTML.
+    return segment.paratext_kind == 'note_body' or (
+        segment.is_note_like and bool(_infer_note_anchor_ids(segment))
+    )
+
+
 def _retained_section_title(paratext_kind: str) -> str:
     return {
         'toc': '目录',
@@ -620,22 +600,24 @@ def _append_retained_target_documents(
     source_book: epub.EpubBook,
     config: SourceLayoutBuilderConfig,
 ) -> None:
-    _append_retained_target_document(
-        alignment=alignment,
-        source_book=source_book,
-        config=config,
-        doc_name=config.retained_doc_name,
-        title='译注附录',
-        include_notes=True,
-    )
-    _append_retained_target_document(
-        alignment=alignment,
-        source_book=source_book,
-        config=config,
-        doc_name=config.retained_extra_doc_name,
-        title='未对齐译文附录',
-        include_notes=False,
-    )
+    if config.include_note_appendix:
+        _append_retained_target_document(
+            alignment=alignment,
+            source_book=source_book,
+            config=config,
+            doc_name=config.retained_doc_name,
+            title='译注附录',
+            include_notes=True,
+        )
+    if config.include_extra_target_appendix:
+        _append_retained_target_document(
+            alignment=alignment,
+            source_book=source_book,
+            config=config,
+            doc_name=config.retained_extra_doc_name,
+            title='未对齐译文附录',
+            include_notes=False,
+        )
 
 def _append_retained_target_document(
     *,
@@ -737,9 +719,13 @@ def _render_retained_segment_block(
         current_doc_name=current_doc_name,
     )
     if rendered is not None:
+        rendered.set('lang', config.target_lang)
+        _add_class(rendered, 'bookalign-retained-target-block')
         return rendered
 
     paragraph = _make_xhtml_element(root, 'p')
+    paragraph.set('lang', config.target_lang)
+    paragraph.set('class', 'bookalign-retained-target-block')
     if _preserve_target_markup(config):
         _render_target_segments_into(
             paragraph,
@@ -749,8 +735,12 @@ def _render_retained_segment_block(
             current_doc_name=current_doc_name,
         )
     else:
-        paragraph.text = _normalize_target_text_for_layout(
-            segment.text,
+        paragraph.text = _apply_target_paragraph_indent(
+            _normalize_target_text_for_layout(
+                segment.text,
+                target_lang=config.target_lang,
+                config=config,
+            ),
             target_lang=config.target_lang,
             config=config,
         )
@@ -869,6 +859,78 @@ def _join_translation_texts(target_texts: list[str], target_lang: str) -> str:
     return joiner.join(normalized)
 
 
+def _scope_duplicate_anchors(alignment: AlignmentResult, target_book: epub.EpubBook) -> AlignmentResult:
+    """IDs are unique within an XHTML document, not across the target book.
+
+    Disambiguate collisions before moving notes into a shared appendix. Work
+    on copies to keep the original locations intact in the alignment JSON.
+    """
+    owners = defaultdict(set)
+    for segments in [alignment.retained_target_segments, *(p.target for p in alignment.pairs)]:
+        for segment in segments:
+            for fragment in segment.jump_fragments:
+                if fragment.kind == 'id' and fragment.anchor_id:
+                    owners[fragment.anchor_id].add(segment.chapter_idx)
+            if 'id=' in segment.raw_html:
+                for name in _collect_raw_html_element_ids(segment):
+                    owners[name].add(segment.chapter_idx)
+    duplicates = {name for name, docs in owners.items() if len(docs) > 1}
+    if not duplicates:
+        return alignment
+
+    names = {idx: doc.get_name() for idx, doc in get_spine_documents(target_book)}
+    indices = {name: idx for idx, name in names.items()}
+
+    def scoped(idx, name):
+        if name in duplicates and idx in owners[name]:
+            return f'ba{idx}-{name}'
+        return name
+
+    def scope_href(idx, href):
+        if '#' not in href:
+            return href
+        url = urlsplit(href)
+        if url.scheme or url.netloc:
+            return href
+        if url.path:
+            folder = posixpath.dirname(names.get(idx, ''))
+            path = posixpath.normpath(posixpath.join(folder, unquote(url.path))).lstrip('/')
+            idx = indices.get(path)
+        anchor = scoped(idx, unquote(url.fragment))
+        if anchor == unquote(url.fragment):
+            return href
+        return href.rpartition('#')[0] + '#' + anchor
+
+    def scope_segment(segment):
+        idx = segment.chapter_idx
+        raw = segment.raw_html
+        if not segment.jump_fragments and 'id=' not in raw and 'href=' not in raw:
+            return segment
+        jumps = [
+            replace(f, anchor_id=scoped(idx, f.anchor_id), href=scope_href(idx, f.href))
+            for f in segment.jump_fragments
+        ]
+        if raw:
+            wrapper = etree.fromstring(
+                f'<wrapper>{raw}</wrapper>'.encode(),
+                parser=etree.XMLParser(recover=True, resolve_entities=False, no_network=True),
+            )
+            if len(wrapper):
+                for node in wrapper.iter():
+                    if node.get('id'):
+                        node.set('id', scoped(idx, node.get('id')))
+                    if node.get('href'):
+                        node.set('href', scope_href(idx, node.get('href')))
+                raw = etree.tostring(wrapper[0], encoding='unicode')
+        return replace(segment, raw_html=raw, jump_fragments=jumps)
+
+    return replace(
+        alignment,
+        pairs=[replace(p, target=[scope_segment(s) for s in p.target]) for p in alignment.pairs],
+        retained_target_segments=[scope_segment(s) for s in alignment.retained_target_segments],
+    )
+
+
 def _build_note_anchor_map(alignment: AlignmentResult) -> dict[str, str]:
     referenced_note_ids: set[str] = set()
     target_segments = [
@@ -963,7 +1025,7 @@ def _looks_like_note_ref_anchor_id(anchor_id: str) -> bool:
     normalized = (anchor_id or '').strip()
     if not normalized:
         return False
-    return bool(_NOTE_REF_ANCHOR_RE.match(normalized))
+    return bool(_NOTE_REF_ANCHOR_RE.match(re.sub(r'^ba\d+-', '', normalized)))
 
 
 def _build_note_ref_anchor_map(alignment: AlignmentResult) -> dict[str, str]:
@@ -1033,23 +1095,6 @@ def _iter_note_like_target_segments(alignment: AlignmentResult):
                 yield segment
 
 
-def _collect_unmatched_note_segments(alignment: AlignmentResult) -> list[Segment]:
-    collected: list[Segment] = []
-    seen: set[tuple[int, int, int | None, str]] = set()
-    for pair in alignment.pairs:
-        if pair.source:
-            continue
-        for segment in pair.target:
-            if not (segment.is_note_like or segment.has_jump_markup):
-                continue
-            key = (segment.chapter_idx, segment.paragraph_idx, segment.sentence_idx, segment.text)
-            if key in seen:
-                continue
-            collected.append(segment)
-            seen.add(key)
-    return collected
-
-
 def _target_joiner(target_lang: str) -> str:
     return '' if target_lang.split('-', 1)[0].casefold() in _CJK_LANGS else ' '
 
@@ -1068,7 +1113,7 @@ def _rewrite_note_href(
     appendix_doc_name: str = '',
 ) -> str:
     normalized = (href or '').strip()
-    if '#' not in normalized:
+    if '#' not in normalized or '://' in normalized or normalized.startswith('//'):
         return normalized
     _, _, fragment = normalized.rpartition('#')
     anchor_id = fragment.strip()
@@ -1281,6 +1326,10 @@ def _render_target_segments_into(
     current_doc_name: str = '',
 ) -> None:
     rendered_segments = [segment for segment in segments if segment.text.strip()]
+    if rendered_segments:
+        indent = _target_paragraph_indent_prefix(config.target_lang, config)
+        if indent:
+            _append_piece(parent, indent)
     joiner = _target_joiner(config.target_lang)
     for index, segment in enumerate(rendered_segments):
         _render_target_segment_into(
@@ -1324,6 +1373,15 @@ def _render_target_segment_into(
         current_doc_name=current_doc_name,
     )
     consumed_anchor_ids = {anchor_id for _, _, anchor_id in marker_specs if anchor_id}
+    # raw_html is shared by all sentences in a paragraph. Emit a zero-width
+    # note marker only in its owning sentence, at a sentence-relative offset.
+    if segment.text_start is not None and segment.text_end is not None:
+        begin, end = segment.text_start, segment.text_end
+        marker_specs = [
+            (position - begin, marker, anchor)
+            for position, marker, anchor in marker_specs
+            if begin < position <= end or position == begin == 0
+        ]
     pending_anchor_ids = [anchor_id for anchor_id in anchor_ids if anchor_id not in consumed_anchor_ids]
 
     normalized_text = _normalize_target_text_for_layout(
@@ -1412,98 +1470,23 @@ def _collect_inline_paragraph_rewrites(
     target_lang: str,
 ) -> dict[int, list[_InlineParagraphRewrite]]:
     buckets: dict[tuple[int, int], _InlineParagraphRewrite] = {}
-    pending_target_only: list[str] = []
-    last_key: tuple[int, int] | None = None
-    sequence = 0
-
-    for pair in alignment.pairs:
-        target_segments = sorted(
-            pair.target,
-            key=lambda segment: (
-                segment.chapter_idx,
-                segment.paragraph_idx,
-                segment.sentence_idx or 0,
-            ),
-        )
-        target_text = _join_segment_texts(pair.target)
-        source_segments = sorted(
-            pair.source,
-            key=lambda segment: (
-                segment.chapter_idx,
-                segment.paragraph_idx,
-                segment.sentence_idx or 0,
-            ),
-        )
-        if source_segments:
-            anchor = source_segments[-1]
-            key = (anchor.chapter_idx, anchor.paragraph_idx)
+    for sequence, prepared in enumerate(_anchored_pairs(alignment)):
+        last_anchor = _paragraph_anchor_key(prepared.source_segments[-1])
+        # A multi-paragraph step must keep every original sentence. Only its
+        # final source paragraph receives the translation.
+        for key, group in groupby(prepared.source_segments, key=_paragraph_anchor_key):
+            source = list(group)
+            anchor = source[-1]
             rewrite = buckets.setdefault(
                 key,
-                _InlineParagraphRewrite(
-                    chapter_idx=anchor.chapter_idx,
-                    paragraph_idx=anchor.paragraph_idx,
-                    paragraph_cfi=anchor.paragraph_cfi or anchor.cfi,
-                    sequence=sequence,
-                ),
+                _InlineParagraphRewrite(anchor.chapter_idx, anchor.paragraph_idx, anchor.paragraph_cfi or anchor.cfi, sequence),
             )
-            if pending_target_only:
-                pending_text = _join_translation_texts(pending_target_only, target_lang)
-                if rewrite.units:
-                    rewrite.units[-1].target_text = _join_translation_texts(
-                        [pending_text, rewrite.units[-1].target_text],
-                        target_lang,
-                    )
-                elif source_segments:
-                    rewrite.units.append(
-                        _InlineSentenceUnit(
-                            source_segments=source_segments,
-                            target_text=pending_text,
-                            target_segments=[],
-                            sequence=sequence,
-                        )
-                    )
-                    sequence += 1
-                pending_target_only.clear()
-
-            rewrite.units.append(
-                _InlineSentenceUnit(
-                    source_segments=source_segments,
-                    target_text=target_text.strip(),
-                    target_segments=target_segments,
-                    sequence=sequence,
-                )
-            )
-            last_key = key
-            sequence += 1
-            continue
-
-        if not target_text:
-            continue
-        if last_key is None:
-            pending_target_only.append(target_text)
-            continue
-        rewrite = buckets[last_key]
-        if rewrite.units:
-            rewrite.units[-1].target_text = _join_translation_texts(
-                [rewrite.units[-1].target_text, target_text],
-                target_lang,
-            )
-
-    if pending_target_only and buckets:
-        first_key = min(
-            buckets,
-            key=lambda item: (
-                buckets[item].chapter_idx,
-                buckets[item].paragraph_idx,
-                buckets[item].sequence,
-            ),
-        )
-        rewrite = buckets[first_key]
-        if rewrite.units:
-            rewrite.units[0].target_text = _join_translation_texts(
-                [*pending_target_only, rewrite.units[0].target_text],
-                target_lang,
-            )
+            rewrite.units.append(_InlineSentenceUnit(
+                source_segments=source,
+                target_text=prepared.target_text if key == last_anchor else '',
+                target_segments=prepared.target_segments if key == last_anchor else [],
+                sequence=sequence,
+            ))
 
     rewrites_by_chapter: dict[int, list[_InlineParagraphRewrite]] = defaultdict(list)
     for rewrite in buckets.values():
@@ -1596,9 +1579,10 @@ def _build_translation_block(
 ):
     tag = _translation_tag_for_block(source_block)
     block = _make_xhtml_element(root, tag)
-    if config.emit_translation_metadata:
+    if STYLE_TRANSLATIONS or config.emit_translation_metadata:
         block.set('class', 'bookalign-translation-block')
         block.set('lang', config.target_lang)
+    if config.emit_translation_metadata:
         block.set('data-bookalign-anchor-cfi', injection.paragraph_cfi)
         block.set('data-bookalign-paragraph', str(injection.paragraph_idx))
     if _preserve_target_markup(config) and injection.target_segments:
@@ -1610,8 +1594,12 @@ def _build_translation_block(
             current_doc_name=current_doc_name,
         )
     else:
-        block.text = _normalize_target_text_for_layout(
-            ''.join(injection.target_texts),
+        block.text = _apply_target_paragraph_indent(
+            _normalize_target_text_for_layout(
+                ''.join(injection.target_texts),
+                target_lang=config.target_lang,
+                config=config,
+            ),
             target_lang=config.target_lang,
             config=config,
         )
@@ -1652,6 +1640,14 @@ def _insert_after(anchor, new_element) -> None:
 def _has_class(element, class_name: str) -> bool:
     classes = set((element.get('class') or '').split())
     return class_name in classes
+
+
+def _add_class(element, class_name: str) -> None:
+    classes = [item for item in (element.get('class') or '').split() if item]
+    if class_name not in classes:
+        classes.append(class_name)
+    if classes:
+        element.set('class', ' '.join(classes))
 
 
 def _local_tag(tag) -> str:
@@ -1712,7 +1708,7 @@ def _rewrite_inline_paragraph(
     for unit_index, unit in enumerate(rewrite.units):
         sentence_range = _sentence_unit_range(unit, rewrite.paragraph_idx)
         if sentence_range is None:
-            continue
+            raise ValueError(f'Missing inline offsets in {current_doc_name} paragraph {rewrite.paragraph_idx}')
         sentence_start, sentence_end = sentence_range
         slot_texts, preserved_nodes = _sentence_slot_payload(
             boundaries=boundaries,
@@ -1843,48 +1839,7 @@ def _sentence_slot_payload(
 def _collect_runtime_text_spans(element, config: TagFilterConfig) -> list[TextSpan]:
     tree = element.getroottree()
     raw_spans = list(_iter_readable_text_parts(element, tree, config))
-    if not raw_spans:
-        return []
-
-    kept: list[TextSpan] = []
-    for idx, span in enumerate(raw_spans):
-        text = SentenceSplitter.normalize_text(span.text)
-        if _should_drop_standalone_span(raw_spans, idx, text, config):
-            continue
-        kept.append(span)
-
-    collapsed: list[TextSpan] = []
-    for span in kept:
-        _append_runtime_span(collapsed, span)
-    return collapsed
-
-
-def _append_runtime_span(spans: list[TextSpan], span: TextSpan) -> None:
-    text = _normalize_fragment(span.text)
-    if not text:
-        return
-
-    if spans and spans[-1].text.endswith(' ') and text.startswith(' '):
-        text = text.lstrip()
-    elif spans and _needs_inter_span_space(spans[-1].text, text):
-        text = f' {text}'
-    if not text:
-        return
-
-    runtime_span = TextSpan(
-        text=text,
-        xpath=span.xpath,
-        text_node_index=span.text_node_index,
-        char_offset=span.char_offset,
-        source_kind=span.source_kind,
-        cfi_text_node_index=span.cfi_text_node_index,
-        cfi_exact=span.cfi_exact,
-    )
-    if hasattr(span, '_node'):
-        runtime_span._node = span._node
-    if hasattr(span, '_tag'):
-        runtime_span._tag = span._tag
-    spans.append(runtime_span)
+    return _normalize_readable_spans(raw_spans, config)
 
 
 def _ancestor_paths(path: tuple[int, ...]) -> list[tuple[int, ...]]:
@@ -2026,6 +1981,33 @@ def _normalize_target_text_for_layout(
     if target_lang.split('-', 1)[0].casefold() != 'zh':
         return text
     return text.translate(_VERTICAL_TO_HORIZONTAL_PUNCTUATION)
+
+
+def _target_paragraph_indent_prefix(
+    target_lang: str,
+    config: SourceLayoutBuilderConfig,
+) -> str:
+    if not config.indent_chinese_paragraphs:
+        return ''
+    if target_lang.split('-', 1)[0].casefold() != 'zh':
+        return ''
+    return config.chinese_paragraph_indent
+
+
+def _apply_target_paragraph_indent(
+    text: str,
+    *,
+    target_lang: str,
+    config: SourceLayoutBuilderConfig,
+) -> str:
+    if not text:
+        return text
+    indent = _target_paragraph_indent_prefix(target_lang, config)
+    if not indent:
+        return text
+    if text[:1].isspace() or text.startswith('\u3000'):
+        return text
+    return f'{indent}{text}'
 
 
 def _remove_following_blank_separators(block) -> None:
@@ -2329,22 +2311,32 @@ def _build_chapter_html(
     *,
     chapter_title: str,
     pairs: list[AlignedPair],
+    target_lang: str,
 ) -> str:
-    paragraphs: dict[int, list[AlignedPair]] = defaultdict(list)
-    for pair in sorted(pairs, key=_pair_sort_key):
-        para_idx = _pair_paragraph_index(pair)
-        paragraphs[para_idx].append(pair)
+    paragraphs: list[list[AlignedPair]] = []
+    previous = None
+    for pair in pairs:
+        key = pair.source[0].paragraph_idx if pair.source else previous
+        if not paragraphs or key != previous:
+            paragraphs.append([])
+        paragraphs[-1].append(pair)
+        previous = key
 
     body_parts = [f'<h1>{html.escape(chapter_title)}</h1>']
-    for paragraph_idx in sorted(paragraphs):
+    for paragraph in paragraphs:
         body_parts.append('<section class="paragraph-block">')
-        for pair in paragraphs[paragraph_idx]:
+        for pair in paragraph:
             source_text = _join_segment_texts(pair.source)
             target_text = _join_segment_texts(pair.target)
             source_class = 'source-sentence empty-source' if not source_text else 'source-sentence'
             target_class = 'target-sentence empty-target' if not target_text else 'target-sentence'
             source_text = source_text or '[原文缺失]'
             target_text = target_text or '[未对齐]'
+            target_text = _apply_target_paragraph_indent(
+                target_text,
+                target_lang=target_lang,
+                config=SourceLayoutBuilderConfig(source_lang='', target_lang=target_lang),
+            )
             body_parts.append(
                 ''.join(
                     [
@@ -2378,33 +2370,6 @@ def _chapter_title(
     return f'Chapter {display_idx}'
 
 
-def _pair_sort_key(pair: AlignedPair) -> tuple[int, int, int]:
-    chapter_idx = _pair_chapter_index(pair) or 0
-    paragraph_idx = _pair_paragraph_index(pair)
-    sentence_idx = min(
-        (
-            segment.sentence_idx or 0
-            for segment in (pair.source or pair.target)
-        ),
-        default=0,
-    )
-    return chapter_idx, paragraph_idx, sentence_idx
-
-
-def _pair_chapter_index(pair: AlignedPair) -> int | None:
-    if pair.source:
-        return min(segment.chapter_idx for segment in pair.source)
-    if pair.target:
-        return min(segment.chapter_idx for segment in pair.target)
-    return None
-
-
-def _pair_paragraph_index(pair: AlignedPair) -> int:
-    if pair.source:
-        return min(segment.paragraph_idx for segment in pair.source)
-    if pair.target:
-        return min(segment.paragraph_idx for segment in pair.target)
-    return -1
 
 
 def _join_segment_texts(segments) -> str:
