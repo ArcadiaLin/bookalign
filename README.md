@@ -56,6 +56,12 @@ uv run --locked bookalign books/source.epub books/target.epub out/planned.epub -
 
 后续校对改用 `out/planned.json`。正文漏选时，默认拒绝完整导出。只做局部预览可以加 `--allow-partial`。重叠、乱序或书籍版本不符仍会报错。[切片示例](skills/bookalign-labse/references/production-workflow.md) 提供合章和附文处理方法。
 
+遇到一份文件塞进好几章、同一章又横跨多份文件时，如果两边章号完整，可以[按连续章号重建工作本](docs/structure-diagnostics.md#按连续章号重建工作本)。下面的命令只写入新目录。之后用其中的两本 EPUB 和 `slices.json` 一起对齐，原书留作核对。
+
+```sh
+uv run --locked python -m bookalign.rechapter books/source.epub books/target.epub --source-lang es --target-lang zh --output-dir out/working
+```
+
 ### 3. 本地校对，再从 JSON 重建
 
 ```sh

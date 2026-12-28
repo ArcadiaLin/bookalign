@@ -52,6 +52,19 @@ An example fragment of `jobs` for an extra preface and a split chapter follows.
 - If the edition, extraction settings or chapter IDs changed, regenerate the plan. Recheck any custom splits. For a deliberate partial preview, include only the selected jobs and pass `--allow-partial` to the build.
 - To check your edits before loading a model, call `slices.inspect_slice_plan(source, target, plan)` with `BookExtraction` objects. The high-level build checks again after alignment.
 
+## Rebuild complete numbered sequences
+
+If file boundaries split multiple chapters and both books have the same consecutive chapter numbers in each volume, try this offline step in a new directory.
+
+```sh
+python SKILL/rechapter.py original.epub translation.epub --source-lang es --target-lang zh --output-dir working
+python SKILL/plan.py working/source.epub working/target.epub --source-lang es --target-lang zh --check-plan working/slices.json --diagnostics working/check.json --html working/check.html
+```
+
+Check volume restarts and the first and last paragraphs on both sides of every seam. In `working/chapters.json`, each `original_ranges` item lists the original spine, first paragraph and last paragraph, all zero-based and inclusive. Use **both working EPUBs** and `working/slices.json` for the draft. Use those same books for subsequent checks and typesetting. Preserve all originals and private output files locally.
+
+Recognition covers standalone Chinese chapter numbers and numbered Chapter and Capítulo headings. Numbering must start at one, without gaps. Reflow is limited to simple XHTML with optional JPEG or PNG images. Only books that need new boundaries are reflowed. On ambiguous volume boundaries, links or notes in material that needs reflow, inspect the original slices manually. Matching chapter numbers still need a content check.
+
 ## Build locally
 
 ```sh
@@ -158,5 +171,6 @@ python edition.py build original.epub translation.epub draft/alignment.json --pl
 
 - Check `metadata`, `pages` and `review.cases`. Give single-language essays the role `appendix` and source plates or colophons the role `reference`. Keep the notes index. Supply an optional JPEG or PNG with `--cover`.
 - Each chapter row contains the ordered zero-based paragraph numbers on both sides. Only regroup adjacent units within one unlocked section. Preserve original order, headings, scene boundaries and the complete paragraph inventory, including intentional single-sided material.
+- Optional chapter `layout` entries bind to a full existing `row`. Use `style` of `title` for the opening bilingual group or `verse` for verse. Supply a plain text `note` for a verified edition difference. Example `{"row":[[1,2],[3]],"join":{"source":[2]}}` runs paragraph 2 into paragraph 1 for display only. Check both sides before joining.
 - Both stages are offline by default. Only when authorized, add `--dm gemini --env-file .env --max-requests 2 --cache-dir edition-cache` to the planning command. This mode sends counts and structural signals only. For a local replay use `--dm gemini-replay --cache-dir edition-cache`. Inspect the evidence in the originals. To approve a verified proposal, set its case's `accept` to `true`. Leave unresolved choices pending. Promotion isolation requires explicit coordinates from `archive_candidates` in `archive`; no DM answer authorizes removal.
 - Review `counts`, `accepted_suggestions`, `archived`, `flattened_inline_tags` and `links`. Test the actual reading experience, note returns and any ebook-specific formatting. Keep books, HTML, plans and reports local. The HTML embeds the entire edition.

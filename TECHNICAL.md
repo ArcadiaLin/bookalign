@@ -46,6 +46,12 @@ CLI 可以自动选章、使用计划或重建已有对齐。Skill 构建脚本�
 - `inspect_slice_plan` 在推理前查重叠、倒序、空切片和漏选正文。`inspect_alignment` 核对实际输出的两端单元，检查文本、可用 CFI、顺序、重复和句子缺口。自动对齐、执行计划及从 JSON 重建都核对覆盖。`--allow-partial` 只允许正文仍有缺口的预览。
 - `complete` 表示抽取出的正文都有去向。`paired_units`、`single_sided_units`、`retained_units` 分开计数。保留一整章可以满足覆盖要求，仍需检查该章是否应该配对。抽取前已漏掉的内容无法靠此检查发现。
 
+### 整本跨文件重分章
+
+诊断提示两边文件切分悬殊时，可以显式运行 [rechapter](bookalign/rechapter.py)。[logical](bookalign/logical.py) 在抽取顺序上取章号，逐卷比较章号序列，单列章外区间。[reflow](bookalign/epub/reflow.py) 只重组边界需要调整且能安全复制的工作本。回读后逐段核对原文及目标文档，再把两本工作本交给原有切片检查。原书坐标、工作本坐标和 SHA-256 一并写入映射。
+
+切片每侧可选布尔值 `include_headings`，默认关闭。开时额外纳入 `chapter_heading`，其余保留块继续按原策略处理。常规对齐器和校对器无需理解跨文件映射。详见[工作本流程](docs/structure-diagnostics.md#按连续章号重建工作本)。
+
 ## 对齐器如何替换
 
 实现 [BaseAligner.align](bookalign/align/base.py)，接收两侧有序字符串，返回一列 `(原文索引列表, 译文索引列表, 分数)`。索引从 0 开始，每步在各自一侧连续，允许一侧为空。[align_segments](bookalign/align/aligner.py) 检查边界与顺序，将未报告的间隙补成单边步骤。对齐器无需处理 EPUB、CFI 或供应商无关的审查策略。

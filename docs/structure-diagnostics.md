@@ -24,6 +24,35 @@ uv run --locked python -m bookalign.plan books/source.epub books/target.epub --s
 
 S、T 分别表示原文和译文。文件号对应 EPUB 书脊下标，可能跳号。文件号和段号从 0 开始，段落范围包含两端，任务序号从 1 开始。切片使用计划里的 `chapter_id`，不要用书脊下标替换它。
 
+## 按连续章号重建工作本
+
+EPUB 内部的文件可以按大小切分。假如第一份文件有两章半，第二份只有一行诗，第三份接着第三章，先沿着章题把第三章拼完整，再对齐段落。两书章号齐全、文件边界很不一致时可用这个离线入口。
+
+```sh
+uv run --locked python -m bookalign.rechapter books/source.epub books/target.epub --source-lang es --target-lang zh --output-dir out/working
+uv run --locked python -m bookalign.plan out/working/source.epub out/working/target.epub --source-lang es --target-lang zh --granularity paragraph --check-plan out/working/slices.json --diagnostics out/check.json --html out/check.html
+```
+
+选择一个新目录。原书保持原样。新目录里的四个文件一起保管。
+
+| 文件 | 用途 |
+| --- | --- |
+| `source.epub`、`target.epub` | 按章组织的工作本。边界已合适的一侧直接复制。 |
+| `chapters.json` | 两对文件的指纹、各卷章数和回查表。`working_spine` 对应工作本的书脊下标，`original_ranges` 按顺序列出原书的 `[书脊下标, 起段, 止段]`，从 0 开始，含两端。卷号、章号为 0 表示单侧保留。 |
+| `slices.json` | 绑定工作本的段落计划。章题参加对齐，识别出的注解和图说单独保留。 |
+
+先看 `out/check.html`，对读卷首、跨文件接缝和末章。确认后运行下列命令。后续校订、重建和制作阅读版都要沿用这对工作本。原书的旧坐标不能直接套用。
+
+```sh
+uv run --locked bookalign out/working/source.epub out/working/target.epub out/draft.epub --source-lang es --target-lang zh --aligner length-rules --slice-plan-json out/working/slices.json --alignment-json-output out/alignment.json
+```
+
+适用条件与限制
+
+- 支持独立的「第三章」以及 `Chapter 3`、`Capítulo III. …` 等章题。两侧至少各两章，每卷从 1 连续递增，重启位置必须相同。混排文件中章号重启前还须有明确的卷末标志，如独占一段的 `Fin` 或 `Finis`。
+- 需要重新分章的一侧限于结构简单的流式图文。程序重新生成样式与目录，支持 JPEG 和 PNG。碰到原书跳转链接、注解、独立图片页或无法归属的文字等情况会停下。无需重排的一侧可保留复杂排版与注释。
+- 工作本会重新抽取，核对段落文字、顺序、章节边界和两侧覆盖。章号相同仍可能有版本差异。无章号、混入目录、边界不明或两侧分卷不同，回到原书用手工切片。核对底本后，确实只在一侧出现的段落可以单列并加[编校记](reading-edition.md#章题诗行和编校记)。
+
 ## 复查手工改动
 
 保留计划中的两个版本指纹。编辑一份副本并使用新的报告文件名。

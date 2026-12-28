@@ -78,6 +78,8 @@ class _Inventory:
         chapter = spec["chapter_id"]
         start, end = spec.get("start_para"), spec.get("end_para")
         label = f"{job_id} {self.side} {chapter}"
+        if type(spec.get("include_headings", False)) is not bool:
+            raise ValueError(f"Expected a boolean include_headings for {label}")
         if (any(v is not None and (type(v) is not int or v < 0) for v in (start, end))
                 or (start is not None and end is not None and start > end)):
             raise ValueError(f"Invalid paragraph bounds for {label}")
@@ -104,7 +106,8 @@ class _Inventory:
             self.selected[key] = job_id
             if spec.get("exclude_note_like", False) and seg.is_note_like:
                 selection.retained.append(seg)
-            elif seg.alignment_role == "align":
+            elif seg.alignment_role == "align" or (
+                    spec.get("include_headings") is True and seg.paratext_kind == "chapter_heading"):
                 selection.body.append(seg)
             elif spec.get("include_retained", True):
                 selection.retained.append(seg)
