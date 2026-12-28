@@ -6,6 +6,8 @@ import importlib
 import sys
 from pathlib import Path
 
+from align.base import BaseAligner
+
 _VENDOR_ROOT = Path(__file__).resolve().parents[1] / 'vendor' / 'bertalign'
 _ISO_ALIASES = {
     'zh-cn': 'zh',
@@ -32,7 +34,7 @@ def _load_vendor_module():
     return importlib.import_module('bertalign')
 
 
-class BertalignAdapter:
+class BertalignAdapter(BaseAligner):
     """Project-facing adapter over the vendored Bertalign implementation."""
 
     score_kind = 'placeholder'

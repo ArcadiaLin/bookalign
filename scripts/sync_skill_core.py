@@ -8,6 +8,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGE = ROOT / "bookalign"
 SKILL = ROOT / "skills" / "bookalign-labse"
 SHARED = (
+    "align/__init__.py",
     "align/aligner.py",
     "align/anchors.py",
     "align/base.py",
@@ -22,9 +23,15 @@ SHARED = (
     "decisions.py",
     "epub/audit.py",
     "epub/builder.py",
+    "epub/cfi.py",
+    "epub/debug_report.py",
     "epub/extractor.py",
+    "epub/reader.py",
+    "epub/sentence_splitter.py",
+    "epub/tag_filters.py",
     "alignment_json.py",
     "extraction_json.py",
+    "models/__init__.py",
     "models/types.py",
     "plan.py",
     "review.py",

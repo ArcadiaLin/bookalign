@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+from ebooklib import epub
 import pytest
 
 from benchmarks.demo import write_book
@@ -115,6 +116,32 @@ def test_automatic_plan_and_rebuild_do_not_split_paragraphs_to_check_coverage(tm
                                              alignment_json_output_path=path)
         assert json.loads(args["report_path"].read_text(encoding="utf-8"))["coverage"]["complete"]
         assert result == run_bilingual_epub_pipeline(**args, alignment_json_input_path=path)
+
+
+def test_skill_and_cli_preserve_the_same_headings_and_metadata_across_a_plan_handoff(tmp_path):
+    def book(lang):
+        doc = _book("Example", lang, [("第一章", (
+            "<h1>第一章</h1><p>Chapter I</p><p>Copyright 2002</p>"
+            "<p>本文一。</p><p>本文二。</p>"
+            '<aside epub:type="footnote"><p id="fn1">注释正文。</p></aside>'
+        ))])
+        path = tmp_path / f"{lang}.epub"
+        epub.write_epub(str(path), doc)
+        return path
+
+    source, target = book("ja"), book("zh")
+    local = propose_plan(extract_book(source, language="ja"), extract_book(target, language="zh"))
+    plan_path = tmp_path / "plan.json"
+    subprocess.run([sys.executable, str(SKILL / "plan.py"), str(source), str(target),
+                    "--output", str(plan_path)], cwd=tmp_path, check=True)
+    plan = json.loads(plan_path.read_text(encoding="utf-8"))
+    assert plan == json.loads(json.dumps(local))
+    assert len(plan["jobs"]) == 1 and plan["jobs"][0]["body_paragraphs"] == [2, 2]
+    result = run_bilingual_epub_pipeline(source_epub_path=source, target_epub_path=target,
+                                          output_path=tmp_path / "output.epub", aligner=LengthAligner(),
+                                          slice_plan=plan)
+    assert [s.text for p in result.pairs for s in p.target] == ["本文一。", "本文二。"]
+    assert [s.text for s in result.retained_target_segments] == ["第一章", "Chapter I", "Copyright 2002", "注释正文。"]
 
 
 def test_protect_epub_inputs_even_with_aliased_output_paths(tmp_path):
