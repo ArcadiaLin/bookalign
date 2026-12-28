@@ -164,7 +164,7 @@ Use when:
 - you need the parsed book object itself.
 - you want to extract from an already-loaded book later.
 
-### `extract_book(source, *, language, granularity="sentence", extract_mode="filtered_preserve")`
+### `extract_book(source, *, language, granularity="sentence", extract_mode="filtered_preserve", include_sentences=True)`
 
 Extract one EPUB into a `BookExtraction`.
 
@@ -174,6 +174,7 @@ Parameters:
 - `language`: required. Drives sentence splitting.
 - `granularity`: `sentence` or `paragraph`.
 - `extract_mode`: currently defaults to `filtered_preserve`.
+- `include_sentences` defaults to true and extracts both views in one traversal. Use false with `granularity="paragraph"` to skip splitting. Sentence lists and counts are then empty.
 
 Returns:
 

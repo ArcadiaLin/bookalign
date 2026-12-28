@@ -98,6 +98,25 @@ def test_cli_and_skill_can_exchange_plans_and_rebuild_a_partial_preview(tmp_path
     assert not json.loads(report.read_text(encoding="utf-8"))["coverage"]["complete"]
 
 
+def test_automatic_plan_and_rebuild_do_not_split_paragraphs_to_check_coverage(tmp_path, monkeypatch):
+    from bookalign.epub.sentence_splitter import SentenceSplitter
+
+    source, target = tmp_path / "source.epub", tmp_path / "target.epub"
+    write_book(source, "en", [["I left. It snowed.", "The bridge collapsed."]])
+    write_book(target, "zh", [["我离开了。下雪了。", "桥塌了。"]])
+    left, right = extract_book(source, language="en"), extract_book(target, language="zh")
+    plan = propose_plan(left, right)
+    monkeypatch.setattr(SentenceSplitter, "split", lambda *_: pytest.fail("Unexpected sentence splitting"))
+    args = dict(source_epub_path=source, target_epub_path=target, source_lang="en", target_lang="zh",
+                output_path=tmp_path / "book.epub", builder_mode="source_layout", report_path=tmp_path / "report.json")
+    for mapping in (None, plan):
+        path = tmp_path / "alignment.json"
+        result = run_bilingual_epub_pipeline(**args, slice_plan=mapping, aligner=LengthAligner(rules=True),
+                                             alignment_json_output_path=path)
+        assert json.loads(args["report_path"].read_text(encoding="utf-8"))["coverage"]["complete"]
+        assert result == run_bilingual_epub_pipeline(**args, alignment_json_input_path=path)
+
+
 def test_protect_epub_inputs_even_with_aliased_output_paths(tmp_path):
     source, target = tmp_path / "source.epub", tmp_path / "target.epub"
     write_book(source, "ja", [["青い空。"]])

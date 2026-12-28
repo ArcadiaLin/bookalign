@@ -105,8 +105,10 @@ def main():
         outputs += [args.extract_dir / f"{side}_extraction.json" for side in ("source", "target")]
     if len(set(p.resolve() for p in outputs)) != len(outputs) or any(p.exists() for p in outputs):
         parser.error("Choose distinct new output files to protect existing plans and extracts")
-    source = extract_book(args.source, language=args.source_lang)
-    target = extract_book(args.target, language=args.target_lang)
+    settings = dict(granularity=args.granularity,
+                    include_sentences=args.granularity == "sentence" or args.extract_dir is not None)
+    source = extract_book(args.source, language=args.source_lang, **settings)
+    target = extract_book(args.target, language=args.target_lang, **settings)
     plan = propose_plan(source, target, granularity=args.granularity, keep_unmatched=args.keep_unmatched)
     coverage = inspect_slice_plan(source, target, plan) if plan["jobs"] else {"complete": False}
     args.output.parent.mkdir(parents=True, exist_ok=True)

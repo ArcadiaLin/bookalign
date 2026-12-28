@@ -16,7 +16,7 @@ from bookalign.models.types import Segment
 
 @dataclass
 class ExtractedChapter:
-    """Sentence-level extracted chapter content."""
+    """Ordered paragraph or sentence units from one spine document."""
 
     spine_idx: int
     doc: epub.EpubHtml
@@ -90,7 +90,10 @@ def extract_sentence_chapters(
     return _extract_chapters(book, extract_mode=extract_mode, splitter=SentenceSplitter(language=language))
 
 
-def _extract_chapters(book: epub.EpubBook, *, extract_mode: str, splitter: SentenceSplitter | None):
+def _extract_chapters(
+    book: epub.EpubBook, *, extract_mode: str, splitter: SentenceSplitter | None,
+    paragraphs_out: list[Segment] | None = None,
+) -> list[ExtractedChapter]:
     chapters: list[ExtractedChapter] = []
     for spine_idx, doc in get_spine_documents(book):
         segments = extract_segments(
@@ -99,6 +102,7 @@ def _extract_chapters(book: epub.EpubBook, *, extract_mode: str, splitter: Sente
             chapter_idx=spine_idx,
             splitter=splitter,
             extract_mode=extract_mode,
+            paragraphs_out=paragraphs_out,
         )
         if segments:
             alignment_segments = [segment for segment in segments if segment.alignment_role == 'align']

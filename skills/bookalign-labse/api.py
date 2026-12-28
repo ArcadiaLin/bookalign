@@ -9,15 +9,16 @@ import re
 
 from ebooklib import epub
 
-from epub.extractor import extract_segments
-from epub.reader import get_spine_documents, read_epub
+from epub.reader import read_epub
+from epub.sentence_splitter import SentenceSplitter
 from extraction_json import load_extraction_result, save_extraction_result
-from models.types import BookExtraction, ChapterInfo, SegmentRecord
-from pipeline import (
+from models.types import BookExtraction, ChapterInfo, Segment, SegmentRecord
+from chapters import (
+    ExtractedChapter,
+    _extract_chapters,
     _chapter_label,
     _is_structured_paratext,
     _structural_paratext_indexes,
-    extract_sentence_chapters,
 )
 
 _NON_WORD_RE = re.compile(r'[^\w]+', re.UNICODE)
@@ -35,8 +36,9 @@ def extract_book(
     language: str,
     granularity: str = 'sentence',
     extract_mode: str = 'filtered_preserve',
+    include_sentences: bool = True,
 ) -> BookExtraction:
-    """Extract one EPUB into chapter metadata plus sentence and paragraph records."""
+    """Extract both views by default. Paragraph runs can skip sentence splitting."""
 
     if granularity not in {'sentence', 'paragraph'}:
         raise ValueError(f'Unsupported granularity: {granularity}')
@@ -48,24 +50,46 @@ def extract_book(
     else:
         book = source
 
-    sentence_chapters = extract_sentence_chapters(book, language=language, extract_mode=extract_mode)
-    paragraph_records = _extract_paragraph_records(book, extract_mode=extract_mode)
-    chapter_infos = _build_chapter_infos(sentence_chapters, paragraph_records)
-    # Segment.chapter_idx is the original spine position. Navigation and
-    # empty documents can create gaps in the dense list of ChapterInfo.
-    chapter_map = {chapter.spine_idx: chapter for chapter in chapter_infos}
-    sentence_records = _build_sentence_records(sentence_chapters, chapter_map)
-    paragraph_records = _attach_paragraph_metadata(paragraph_records, chapter_map)
+    inventory, _ = _extract_inventory(
+        book, language=language, granularity=granularity, extract_mode=extract_mode,
+        include_sentences=include_sentences,
+    )
+    inventory.source_path = source_path
+    return inventory
+
+
+def _extract_inventory(
+    book: epub.EpubBook, *, language: str, granularity: str, extract_mode: str,
+    include_sentences: bool,
+) -> tuple[BookExtraction, list[ExtractedChapter]]:
+    """Share the same units between chapter matching and coverage checks."""
+    if not include_sentences and granularity != 'paragraph':
+        raise ValueError('Skipping sentence extraction requires paragraph granularity')
+    paragraphs: list[Segment] = []
+    chapters = _extract_chapters(
+        book, extract_mode=extract_mode,
+        splitter=SentenceSplitter(language=language) if include_sentences else None,
+        paragraphs_out=paragraphs if include_sentences else None,
+    )
+    if not include_sentences:
+        paragraphs = [s for ch in chapters for s in ch.segments]
+    infos = _build_chapter_infos(chapters, paragraphs, include_sentences)
+    # Navigation and empty spine documents can create gaps in the dense chapter list.
+    by_spine = {ch.spine_idx: ch for ch in infos}
+
+    def record(segment: Segment, level: str) -> SegmentRecord:
+        chapter = by_spine[segment.chapter_idx]
+        return SegmentRecord(segment, chapter.chapter_id, chapter.title or chapter.label, level)
 
     return BookExtraction(
         language=language,
         extract_mode=extract_mode,
         default_granularity=granularity,
-        chapters=chapter_infos,
-        sentence_segments=sentence_records,
-        paragraph_segments=paragraph_records,
-        source_path=source_path,
-    )
+        chapters=infos,
+        sentence_segments=[record(s, 'sentence') for ch in chapters for s in ch.segments]
+        if include_sentences else [],
+        paragraph_segments=[record(s, 'paragraph') for s in paragraphs],
+    ), chapters
 
 
 def save_extraction_json(extraction: BookExtraction, path: str | Path) -> Path:
@@ -137,102 +161,38 @@ def get_chapter_count(
     )
 
 
-def _extract_paragraph_records(
-    book: epub.EpubBook,
-    *,
-    extract_mode: str,
-) -> list[SegmentRecord]:
-    records: list[SegmentRecord] = []
-    for chapter_idx, doc in get_spine_documents(book):
-        for segment in extract_segments(
-            book,
-            doc,
-            chapter_idx=chapter_idx,
-            splitter=None,
-            extract_mode=extract_mode,
-        ):
-            records.append(
-                SegmentRecord(
-                    segment=segment,
-                    chapter_id='',
-                    chapter_title='',
-                    granularity='paragraph',
-                )
-            )
-    return records
-
-
 def _build_chapter_infos(
-    sentence_chapters,
-    paragraph_records: list[SegmentRecord],
+    extracted: list[ExtractedChapter], paragraphs: list[Segment], include_sentences: bool,
 ) -> list[ChapterInfo]:
-    structural_paratext = _structural_paratext_indexes(sentence_chapters)
-    paragraph_counts = Counter(record.segment.chapter_idx for record in paragraph_records)
-    paragraph_alignment_counts = Counter(
-        record.segment.chapter_idx
-        for record in paragraph_records
-        if record.segment.alignment_role == 'align'
-    )
-    chapter_ids = _generate_chapter_ids(sentence_chapters)
+    structural_paratext = _structural_paratext_indexes(extracted)
+    paragraph_counts = Counter(s.chapter_idx for s in paragraphs)
+    paragraph_alignment_counts = Counter(s.chapter_idx for s in paragraphs if s.alignment_role == 'align')
+    chapter_ids = _generate_chapter_ids(extracted)
 
     chapters: list[ChapterInfo] = []
-    for chapter_idx, sentence_chapter in enumerate(sentence_chapters):
-        label = _chapter_label(sentence_chapter)
+    for chapter_idx, chapter in enumerate(extracted):
+        label = _chapter_label(chapter)
         chapter_id = chapter_ids[chapter_idx]
         chapters.append(
             ChapterInfo(
                 chapter_id=chapter_id,
                 chapter_idx=chapter_idx,
-                spine_idx=sentence_chapter.spine_idx,
-                title=(getattr(sentence_chapter.doc, 'title', '') or label).strip(),
-                document_title=(getattr(sentence_chapter.doc, 'title', '') or '').strip(),
+                spine_idx=chapter.spine_idx,
+                title=(getattr(chapter.doc, 'title', '') or label).strip(),
+                document_title=(getattr(chapter.doc, 'title', '') or '').strip(),
                 label=label,
                 is_paratext=_is_structured_paratext(
-                    sentence_chapter,
+                    chapter,
                     chapter_idx=chapter_idx,
                     structural_paratext_indexes=structural_paratext,
                 ),
-                sentence_count=len(sentence_chapter.segments),
-                paragraph_count=paragraph_counts.get(sentence_chapter.spine_idx, 0),
-                alignment_sentence_count=len(sentence_chapter.alignment_segments),
-                alignment_paragraph_count=paragraph_alignment_counts.get(sentence_chapter.spine_idx, 0),
+                sentence_count=len(chapter.segments) if include_sentences else 0,
+                paragraph_count=paragraph_counts.get(chapter.spine_idx, 0),
+                alignment_sentence_count=len(chapter.alignment_segments) if include_sentences else 0,
+                alignment_paragraph_count=paragraph_alignment_counts.get(chapter.spine_idx, 0),
             )
         )
     return chapters
-
-
-def _build_sentence_records(sentence_chapters, chapter_map: dict[int, ChapterInfo]) -> list[SegmentRecord]:
-    records: list[SegmentRecord] = []
-    for chapter in sentence_chapters:
-        info = chapter_map[chapter.spine_idx]
-        for segment in chapter.segments:
-            records.append(
-                SegmentRecord(
-                    segment=segment,
-                    chapter_id=info.chapter_id,
-                    chapter_title=info.title or info.label,
-                    granularity='sentence',
-                )
-            )
-    return records
-
-
-def _attach_paragraph_metadata(
-    paragraph_records: list[SegmentRecord],
-    chapter_map: dict[int, ChapterInfo],
-) -> list[SegmentRecord]:
-    attached: list[SegmentRecord] = []
-    for record in paragraph_records:
-        chapter = chapter_map[record.segment.chapter_idx]
-        attached.append(
-            SegmentRecord(
-                segment=record.segment,
-                chapter_id=chapter.chapter_id,
-                chapter_title=chapter.title or chapter.label,
-                granularity='paragraph',
-            )
-        )
-    return attached
 
 
 def _resolve_chapter(extraction: BookExtraction, chapter_ref: str | int) -> ChapterInfo:

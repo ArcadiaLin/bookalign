@@ -9,6 +9,7 @@ from pathlib import Path
 from ebooklib import epub
 
 from bookalign.alignment_json import load_alignment_result, save_alignment_result
+from bookalign.api import _extract_inventory, extract_book
 from bookalign.align.aligner import align_segments
 from bookalign.align.base import BaseAligner
 from bookalign.align.bertalign_adapter import BertalignAdapter
@@ -21,7 +22,7 @@ from bookalign.models.types import AlignmentResult, Segment
 from bookalign.slices import align_from_slice_plan, inspect_alignment
 
 from bookalign.chapters import (
-    ChapterMatch, ExtractedChapter, _chapter_label, _extract_chapters,
+    ChapterMatch, ExtractedChapter, _chapter_label,
     _is_structured_paratext, _structural_paratext_indexes,
     extract_sentence_chapters, match_extracted_chapters,
 )
@@ -450,13 +451,28 @@ def align_books(
 ) -> AlignmentResult:
     """Extract and align two books chapter by chapter."""
 
+    result, _ = _align_and_inspect_books(
+        source_book, target_book, source_lang=source_lang, target_lang=target_lang,
+        chapter_match_mode=chapter_match_mode, extract_mode=extract_mode,
+        aligner=aligner, enable_local_realign=enable_local_realign,
+    )
+    return result
+
+
+def _align_and_inspect_books(
+    source_book: epub.EpubBook, target_book: epub.EpubBook, *,
+    source_lang: str, target_lang: str, chapter_match_mode: str | None, extract_mode: str,
+    aligner: BaseAligner | None, enable_local_realign: bool,
+) -> tuple[AlignmentResult, dict]:
     resolved_match_mode = _resolve_chapter_match_mode(chapter_match_mode, extract_mode=extract_mode)
-    if getattr(aligner, 'granularity', 'sentence') == 'paragraph':
-        source_chapters = _extract_chapters(source_book, extract_mode=extract_mode, splitter=None)
-        target_chapters = _extract_chapters(target_book, extract_mode=extract_mode, splitter=None)
-    else:
-        source_chapters = extract_sentence_chapters(source_book, language=source_lang, extract_mode=extract_mode)
-        target_chapters = extract_sentence_chapters(target_book, language=target_lang, extract_mode=extract_mode)
+    level = getattr(aligner, 'granularity', 'sentence')
+
+    def read(book, language):
+        return _extract_inventory(book, language=language, granularity=level, extract_mode=extract_mode,
+                                  include_sentences=level != 'paragraph')
+
+    source, source_chapters = read(source_book, source_lang)
+    target, target_chapters = read(target_book, target_lang)
     source_alignment_chapters = [chapter for chapter in source_chapters if chapter.alignment_segments]
     target_alignment_chapters = [chapter for chapter in target_chapters if chapter.alignment_segments]
     result = align_extracted_chapters(
@@ -481,7 +497,7 @@ def align_books(
         ],
         result.retained_target_segments,
     )
-    return result
+    return result, inspect_alignment(source, target, result)
 
 
 def _collect_retained(
@@ -572,27 +588,27 @@ def run_bilingual_epub_pipeline(
     source_book = read_epub(source_epub_path)
     target_book = read_epub(target_epub_path)
 
-    def inventories(src_lang, tgt_lang, mode):
-        from bookalign.api import extract_book
+    def inventories(src_lang, tgt_lang, mode, level):
+        settings = dict(extract_mode=mode, granularity=level, include_sentences=level != 'paragraph')
+        return (extract_book(source_book, language=src_lang, **settings),
+                extract_book(target_book, language=tgt_lang, **settings))
 
-        return (extract_book(source_book, language=src_lang, extract_mode=mode),
-                extract_book(target_book, language=tgt_lang, extract_mode=mode))
-
-    coverage = None
     if alignment_json_input_path is not None:
         alignment = load_alignment_result(alignment_json_input_path)
         extract_mode = alignment.extract_mode
-        left, right = inventories(alignment.source_lang, alignment.target_lang, extract_mode)
+        level = 'paragraph' if alignment.granularity == 'paragraph' else 'sentence'
+        left, right = inventories(alignment.source_lang, alignment.target_lang, extract_mode, level)
         coverage = inspect_alignment(left, right, alignment)
     elif slice_plan is not None:
-        left, right = inventories(source_lang, target_lang, extract_mode)
+        level = getattr(aligner, 'granularity', 'sentence')
+        left, right = inventories(source_lang, target_lang, extract_mode, level)
         alignment, manifest = align_from_slice_plan(
             source_extraction=left, target_extraction=right, slice_plan=slice_plan,
             aligner=aligner, require_complete=not allow_partial,
         )
         coverage = manifest['coverage']
     else:
-        alignment = align_books(
+        alignment, coverage = _align_and_inspect_books(
             source_book,
             target_book,
             source_lang=source_lang,
@@ -602,11 +618,8 @@ def run_bilingual_epub_pipeline(
             aligner=aligner,
             enable_local_realign=enable_local_realign,
         )
-        if report_path is not None:
-            left, right = inventories(source_lang, target_lang, extract_mode)
-            coverage = inspect_alignment(left, right, alignment)
 
-    if coverage is not None and not coverage['complete'] and not allow_partial:
+    if not coverage['complete'] and not allow_partial:
         raise ValueError(f'Incomplete alignment: {coverage}. Use --allow-partial for a preview.')
     if writeback_mode == 'inline' and alignment.granularity != 'sentence':
         raise ValueError('Inline writeback requires sentence granularity')

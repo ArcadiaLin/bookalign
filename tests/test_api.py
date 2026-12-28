@@ -3,6 +3,7 @@
 from pathlib import Path
 
 from ebooklib import epub
+import pytest
 
 from bookalign import (
     extract_book,
@@ -67,6 +68,32 @@ def test_extract_book_exposes_chapter_metadata_and_dual_granularity():
     assert extraction.sentence_segments[0].granularity == 'sentence'
     assert extraction.paragraph_segments[0].granularity == 'paragraph'
     assert extraction.paragraph_segments[0].segment.sentence_idx is None
+
+
+def test_dual_view_parses_each_spine_document_once_and_can_omit_sentence_work(monkeypatch):
+    from bookalign.epub import extractor
+    from bookalign.epub.sentence_splitter import SentenceSplitter
+    from bookalign.slices import inventory_id
+
+    book = _book("S", "ja", [("上", "<p>猫。<i>犬。</i></p>"), ("下", "<p>空。</p>")])
+    parse = extractor.parse_item_xml
+    calls = []
+
+    def counted(doc):
+        calls.append(doc.get_name())
+        return parse(doc)
+
+    monkeypatch.setattr(extractor, "parse_item_xml", counted)
+    both = extract_book(book, language="ja", granularity="paragraph")
+    assert calls == ["chapter1.xhtml", "chapter2.xhtml"]
+    assert [r.segment.text for r in both.sentence_segments] == ["猫。", "犬。", "空。"]
+    monkeypatch.setattr(SentenceSplitter, "split", lambda *_: pytest.fail("Unexpected sentence splitting"))
+    fast = extract_book(book, language="ja", granularity="paragraph", include_sentences=False)
+    assert not fast.sentence_segments and not any(c.sentence_count for c in fast.chapters)
+    assert inventory_id(fast) == inventory_id(both)
+    assert fast.paragraph_segments == both.paragraph_segments
+    with pytest.raises(ValueError, match="requires paragraph"):
+        extract_book(book, language="ja", include_sentences=False)
 
 
 def test_extract_book_assigns_unique_chapter_ids_for_duplicate_titles():

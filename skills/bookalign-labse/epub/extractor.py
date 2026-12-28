@@ -48,8 +48,10 @@ def extract_segments(
     config: TagFilterConfig | None = None,
     splitter: SentenceSplitter | None = None,
     extract_mode: str = 'filtered_preserve',
+    *,
+    paragraphs_out: list[Segment] | None = None,
 ) -> list[Segment]:
-    """Extract paragraph or sentence segments from an XHTML document."""
+    """Collect optional paragraphs alongside sentences in one XHTML traversal."""
 
     if config is None:
         config = build_tag_filter_config(extract_mode)
@@ -107,8 +109,9 @@ def extract_segments(
         has_jump_markup = bool(paragraph_jumps)
         is_note_like = _is_note_like_block(elem)
 
-        if splitter is None:
-            segments.append(
+        paragraphs = segments if splitter is None else paragraphs_out
+        if paragraphs is not None:
+            paragraphs.append(
                 Segment(
                     text=paragraph_text,
                     cfi=para_cfi or '',
@@ -129,7 +132,7 @@ def extract_segments(
                     spans=[_clone_span(span) for span in trimmed_spans],
                 )
             )
-        else:
+        if splitter is not None:
             sentences = _split_paragraph_sentences(trimmed_spans, paragraph_text, splitter)
             segments.extend(
                 _map_sentences_to_segments(
