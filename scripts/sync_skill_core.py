@@ -28,6 +28,7 @@ SHARED = (
     "epub/debug_report.py",
     "epub/extractor.py",
     "epub/reader.py",
+    "epub/retained_links.py",
     "epub/sentence_splitter.py",
     "epub/tag_filters.py",
     "alignment_json.py",

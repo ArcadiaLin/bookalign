@@ -1155,3 +1155,51 @@ def test_source_layout_anchors_cross_paragraph_pair_to_last_source_sentence(tmp_
     inline_content = get_spine_documents(read_epub(inline_output))[0][1].get_content().decode('utf-8')
     assert '<p>前句。</p>' in inline_content
     assert '后句。<br/>合并译文。' in inline_content
+
+
+def test_retained_contents_resolve_forward_links_and_only_copy_referenced_local_images(tmp_path):
+    from base64 import b64decode
+    from urllib.parse import urljoin
+
+    from lxml import etree
+
+    from bookalign.epub.audit import audit_epub
+
+    source = _book("Source", "en", "Chapter", "<p>Page one.</p>")
+    # Reserve the first generated path in the source to make collisions visible.
+    pixel = b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
+    source.add_item(epub.EpubImage(uid="existing", file_name="images/bookalign-linked-image-1.png",
+                                  media_type="image/png", content=pixel))
+    toc = ('<p><a href="text/part.xhtml#heading">第一章</a> <a href="text/part.xhtml#map">地图</a> '
+           '<a href="text/part.xhtml#map">地图</a> <a href="https://example.org/#heading">外部</a></p>')
+    heading = '<p id="heading">第一章</p>'
+    target = _book("Translation", "zh", "目录", toc)
+    part = epub.EpubHtml(title="第一章", file_name="text/part.xhtml")
+    part.set_content(heading + '<p><img id="map" src="../assets/map.png" alt="地图"/></p>'
+                     '<p><img id="other" src="../assets/unused.png"/></p>')
+    target.add_item(part)
+    target.spine.append(part)
+    for name in ("map", "unused"):
+        target.add_item(epub.EpubImage(uid=name, file_name=f"assets/{name}.png", media_type="image/png", content=pixel))
+    a = AlignmentResult(
+        pairs=[], source_lang="en", target_lang="zh", granularity="paragraph",
+        retained_target_segments=[
+            _segment_with_jump("目录", raw_html=toc),
+            _segment_with_jump("第一章", chapter_idx=1, raw_html=heading),
+        ],
+    )
+    path = tmp_path / "contents.epub"
+    build_bilingual_epub_on_source_layout(a, source, target, path)
+    assert a.retained_target_segments[0].raw_html == toc
+    assert not audit_epub(path)["issues"]
+    with ZipFile(path) as archive:
+        doc = "EPUB/xhtml/bookalign-retained-extra.xhtml"
+        root = etree.fromstring(archive.read(doc))
+        first, second, third, external = root.xpath('//*[local-name()="a"]/@href')
+        assert first.startswith("#") and root.xpath('string(//*[@id=$id])', id=first[1:]) == "第一章"
+        assert second == third == "#bookalign-linked-image-2"
+        assert external == "https://example.org/#heading"
+        image, = root.xpath('//*[local-name()="img" and @id=$id]', id=second[1:])
+        assert image.get("alt") == "地图"
+        assert archive.read(urljoin(doc, image.get("src"))) == pixel
+        assert len([f for f in archive.namelist() if f.endswith(".png")]) == 2

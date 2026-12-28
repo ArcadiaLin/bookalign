@@ -24,6 +24,7 @@ from bookalign.epub.extractor import (
     _trim_spans,
 )
 from bookalign.epub.reader import get_metadata, get_spine_documents
+from bookalign.epub.retained_links import resolve_retained_links
 from bookalign.epub.tag_filters import TagFilterConfig, build_tag_filter_config
 from bookalign.models.types import AlignmentResult, AlignedPair, Segment, TextSpan
 
@@ -390,6 +391,7 @@ def build_bilingual_epub_on_source_layout(
     _append_retained_target_documents(
         alignment=alignment,
         source_book=source_book,
+        target_book=target_book,
         config=config,
     )
 
@@ -624,12 +626,14 @@ def _append_retained_target_documents(
     *,
     alignment: AlignmentResult,
     source_book: epub.EpubBook,
+    target_book: epub.EpubBook,
     config: SourceLayoutBuilderConfig,
 ) -> None:
     if config.include_note_appendix:
         _append_retained_target_document(
             alignment=alignment,
             source_book=source_book,
+            target_book=target_book,
             config=config,
             doc_name=config.retained_doc_name,
             title='译注附录',
@@ -639,6 +643,7 @@ def _append_retained_target_documents(
         _append_retained_target_document(
             alignment=alignment,
             source_book=source_book,
+            target_book=target_book,
             config=config,
             doc_name=config.retained_extra_doc_name,
             title='未对齐译文附录',
@@ -649,6 +654,7 @@ def _append_retained_target_document(
     *,
     alignment: AlignmentResult,
     source_book: epub.EpubBook,
+    target_book: epub.EpubBook,
     config: SourceLayoutBuilderConfig,
     doc_name: str,
     title: str,
@@ -689,6 +695,7 @@ def _append_retained_target_document(
     main.append(heading)
 
     current_section = None
+    origins = []
     for segment in retained_blocks:
         section_title = '注释' if include_notes and _is_note_segment(segment) else _retained_section_title(segment.paratext_kind)
         if section_title != current_section:
@@ -706,7 +713,12 @@ def _append_retained_target_document(
         )
         block.tail = '\n'
         main.append(block)
+        origins.append((segment.chapter_idx, block))
 
+    # A table of contents often precedes the headings it references.
+    resolve_retained_links(
+        origins, main, doc_name, source_book, target_book, config.note_ref_anchor_map,
+    )
     appendix.set_content(
         etree.tostring(
             root,
