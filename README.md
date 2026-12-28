@@ -255,6 +255,8 @@ uv run pytest skills/bookalign-labse/tests/test_service_api.py skills/bookalign-
 
 ## 未来方向
 
+详见 [BookAlign 演进路线](docs/roadmap.md)。下一轮优先验证纯 CPU 段落对齐配合少量决策模型（DM）请求，能否在降低运行成本的同时保持现有对齐质量。
+
 - 继续收敛 skill-first 的 staged production workflow
 - 改善更多语言对、更多 EPUB 风格下的分句和章节匹配
 - 为局部错位窗口增加更稳的自动修正策略
