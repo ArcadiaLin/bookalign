@@ -30,6 +30,7 @@ def test_real_offline_smoke_and_redacted_setup_check(tmp_path):
     assert report["hf_token_present"] and report["offline_ready"]
     assert report["torch"] == {"checked": False}
     assert report["proxy_env"]["HTTPS_PROXY"] is True
+    assert len({k.casefold() for k in report["proxy_env"]}) == len(report["proxy_env"])
     smoke = _run(tmp_path, "scripts/smoke_test.py", "--json")
     assert smoke["ok"] and smoke["alignment_pair_count"] == 2
     assert smoke["aligner"] == "length-rules"

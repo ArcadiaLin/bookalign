@@ -119,9 +119,8 @@ def inspect_environment(*, core_only: bool = False, model_path: Path | None = No
         "recommended_model_name": model,
         "recommended_device": device,
         "proxy_env": {
-            key: True
-            for key in ("HF_ENDPOINT", "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")
-            if os.environ.get(key)
+            key: True for key in ("HF_ENDPOINT", "HTTP_PROXY", "HTTPS_PROXY")
+            if os.environ.get(key) or os.environ.get(key.lower())
         },
     }
 
