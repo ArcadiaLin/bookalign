@@ -1,0 +1,85 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "en-clock-flood",
+      "language": "en",
+      "category": "long-shift",
+      "source": [
+        "At closing time Nell set the brass clock on a folded towel, face down. Water was already coming in under the workshop door.",
+        "Her father made no move to get up. He had been listening to the clock all afternoon with the wooden end of a pencil between his teeth.",
+        "“Upstairs,” she said. “I'll bring the small ones.”",
+        "The biscuit tin in which they kept the rent money floated past his boots.",
+        "Instead he pulled the bell cord twice. Across the lane a square of yellow light came on above the bakery.",
+        "It was the signal they used on Sundays when a tray of rolls was ready. Nell had never heard it after dark.",
+        "An empty flour sled came sliding down the planks from the bakery window. There was a coil of blue rope in the seat.",
+        "“Take the ledgers first.” Her father pointed with the pencil. “Everything else has a name scratched on the back.”",
+        "There were six books. The bottom one was so wet that the green dye of the cover came away on her palms.",
+        "Nell passed them through the window one by one. The baker could only fit five under his oilskin.",
+        "She tucked the green book into her apron, then reached for the brass clock. Its second hand was running backwards.",
+        "For the first time that day her father laughed. “Now I know which spring I put in wrong.”",
+        "By midnight the water had fallen by the width of a finger. They sat on the stairs with a candle between them.",
+        "Every few minutes a clock in the dark shop struck a different hour, and Nell wrote it down on her cuff.",
+        "At dawn she took off the apron. The green book was dry enough to open at last.",
+        "The first entry was not a repair. It was a receipt for six warm rolls, signed by her mother."
+      ],
+      "target": [
+        "打烊时，内尔把毛巾叠好，将黄铜钟面朝下搁在上面。水已经从钟表铺的门缝底下漫了进来。",
+        "父亲却没有起身的意思。整整一下午，他齿间咬着铅笔的木头一端，一直在听这座钟的动静。",
+        "“上楼去，”她说，“那些小的我来拿。”",
+        "父亲反倒拉了两下铃绳。小巷对面，面包房楼上亮起一方黄澄澄的灯光。",
+        "每逢星期天，一盘小面包出炉了，他们就用这个暗号。入夜之后，内尔还是头一回听到它。",
+        "一架空面粉橇从面包房的窗口顺着木板滑了下来。座位上盘着一卷蓝绳。",
+        "“先搬账册。”父亲拿铅笔一指，“其余的东西，背面都刻着名字呢。”",
+        "账册一共六本。最底下那本湿透了，绿色封皮的染料沾了她一手。",
+        "内尔一本接一本地把账册递出窗外。面包师的油布雨衣底下只塞得下五本。",
+        "她把那本绿的揣进围裙，伸手去够黄铜钟。秒针竟在倒着走。",
+        "父亲这一天头一回笑了。“我这下知道是哪根发条装错了。”",
+        "到了半夜，水位退了一指宽。父女俩坐在楼梯上，中间点着一支蜡烛。",
+        "隔上几分钟，黑漆漆的店堂里就有一座钟报时，没有两座报的是同一个点。内尔把时间一一记在袖口。",
+        "巷子里隐约传来了狗叫声。",
+        "拂晓，她解下围裙。那本绿色账册总算干得可以打开了。",
+        "第一笔账记的并非修理费，是一张买六只热面包的收据，上面签着母亲的名字。"
+      ],
+      "draft": "1:1 1:1 1:1 1:1 1:1 1:1 1:1 1:1 1:1 1:1 1:1 1:1 1:1 1:1 1:1 1:1",
+      "gold": [
+        "1:1 1:1 1:1 1:0 1:1 1:1 1:1 1:1 1:1 1:1 1:1 1:1 1:1 1:1 0:1 1:1 1:1"
+      ]
+    },
+    {
+      "id": "en-clock-keys",
+      "language": "en",
+      "category": "clean-splits",
+      "source": [
+        "Two weeks later a woman with a red umbrella brought Nell a ring of little silver keys.",
+        "“They came out of the bakery drain,” she said. “Would any of them fit my mother's clock?”",
+        "Nell spread a clean cloth over the counter.",
+        "She counted eleven keys.",
+        "Three had the same crooked tooth.",
+        "Her father took the shortest key to the window and read the letters stamped on its bow.",
+        "“Those are my initials,” he said. “I was fourteen. We had no stamps of our own.”",
+        "He had borrowed two pieces of type from the newspaper office and returned them before lunch.",
+        "The woman closed the umbrella. A tiny pool formed on the tiles without either of them noticing.",
+        "From the shelf Nell took a wooden case with a round hole where the clock face ought to have been.",
+        "The short key fitted the lock of the case exactly. Inside lay a photograph of the three of them."
+      ],
+      "target": [
+        "两周后，一位打着红伞的女人给内尔送来了一串小银钥匙。",
+        "“这些是从面包房的下水道里掏出来的，”她说。",
+        "“有没有一把能拧我母亲那座钟呢？”",
+        "内尔把一块干净的布铺在柜台上。",
+        "她数了数，一共十一把钥匙，其中三把的齿都弯成了一个样。",
+        "父亲拿起最短的那把走到窗前，辨认着钥匙柄上压印的字母。",
+        "“那是我名字的首字母，”他说，“那时我才十四岁，家里还没有自己的钢印。”",
+        "原来他从报社借了两枚铅字，午饭前就还回去了。",
+        "女人收起雨伞。瓷砖地上积了一小摊水，两个人都没留意。",
+        "内尔从架子上取下一个木头匣子，本该装钟面的地方留着一个圆洞。",
+        "短钥匙恰巧能打开匣子上的锁。里面放着一张他们三人的合影。"
+      ],
+      "draft": "1:1 1:2 1:1 2:1 1:1 1:1 1:1 1:1 1:1 1:1",
+      "gold": [
+        "1:1 1:2 1:1 2:1 1:1 1:1 1:1 1:1 1:1 1:1"
+      ]
+    }
+  ]
+}

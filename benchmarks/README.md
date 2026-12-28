@@ -46,6 +46,20 @@ uv run python -m bookalign.benchmark benchmarks/mini.json --engine length-anchor
 uv run --group align python -m bookalign.benchmark benchmarks/mini.json --engine bertalign --model-path /path/to/LaBSE --device cpu
 ```
 
+## 新增的双向校对与 LaBSE 对照
+
+[离线重放](proofread_replay/README.md)用两份对齐器的实际初稿，比较章级判断、连续错位的恢复、待查量和 Token 成本。运行 `uv run --locked python -m benchmarks.proofread_eval --output out/proofread-demo`，无需模型和密钥。
+
+以下是同一次开发验证中另做的**同粒度初稿对照**，未经过 DM 校对。对两种算法直接输入同一组段落，以每段对应的另一侧单元集合是否吻合计算错误。每个格子分别列出原文和译文段数。
+
+| 样本 | 总段数 | `length-anchors` 错配 | Bertalign ＋ LaBSE 错配 |
+| --- | ---: | ---: | ---: |
+| `mini.json` | 56 / 57 | 6 / 6 | 1 / 1 |
+| `decision_cases.json` | 61 / 59 | 9 / 9 | 1 / 1 |
+| `proofread_cases.json` | 27 / 27 | 14 / 14 | 1 / 1 |
+
+用上文的 `--engine bertalign` 命令换入相应文件即可重测。这里 `decision_cases.json` 用两种算法现算，复核试验用的是该文件中预先指定的初稿。两项实验的问题不同。自写例子刻意包含错位、增删与拆合，不能外推成真实整书的错误率。
+
 ## 如何读报告
 
 - 对每段比较另一侧所有对应段号组成的集合，空集合代表该段确实没有对应内容。两侧单独计错，连续错位取最长的一段。定位坐标从 0 开始，窗口区间为左闭右开。

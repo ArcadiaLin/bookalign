@@ -15,11 +15,11 @@ from bookalign.models.types import AlignedPair, AlignmentResult, Segment
 SUITE = Path(__file__).with_name("decision_cases.json")
 
 
-def fixtures():
-    drafts = json.loads(SUITE.read_text(encoding="utf-8"))["cases"]
+def fixtures(suite: Path = SUITE):
+    drafts = json.loads(suite.read_text(encoding="utf-8"))["cases"]
     pairs = []
     windows = {}
-    for chapter, (case, sample) in enumerate(zip(load_suite(SUITE), drafts, strict=True)):
+    for chapter, (case, sample) in enumerate(zip(load_suite(suite), drafts, strict=True)):
         draft = decode(sample["draft"], len(case.source), len(case.target))
         start = len(pairs)
         left = [Segment(s, "", chapter, i, None) for i, s in enumerate(case.source)]

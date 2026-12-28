@@ -38,12 +38,16 @@ def write_book(path: Path, language: str, chapters) -> None:
     epub.write_epub(str(path), book)
 
 
+def harbor_cases():
+    cases = {c.name: c for c in load_suite(Path(__file__).with_name("mini.json"))}
+    return [cases[k] for k in ("ja-mailbox", "ja-rain", "ja-dialogue", "ja-lighthouse")]
+
+
 def demo(directory: Path):
     if directory.exists() and any(directory.iterdir()):
         raise ValueError("Choose a new or empty demo directory")
     directory.mkdir(parents=True, exist_ok=True)
-    cases = {c.name: c for c in load_suite(Path(__file__).with_name("mini.json"))}
-    chapters = [cases[k] for k in ("ja-mailbox", "ja-rain", "ja-dialogue", "ja-lighthouse")]
+    chapters = harbor_cases()
     source, target = directory / "source.epub", directory / "target.epub"
     write_book(source, "ja", [c.source for c in chapters])
     write_book(target, "zh", [c.target for c in chapters])
