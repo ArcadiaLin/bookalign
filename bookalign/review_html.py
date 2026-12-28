@@ -20,7 +20,7 @@ def write_review_html(alignment: AlignmentResult, report: dict, output: Path) ->
         windows.append({
             **{k: item[k] for k in ("id", "pairs", "reasons", "candidates", "status")},
             **{k: item[k] for k in ("reason", "suggested_path", "valid_probability", "weakest_choice",
-                                   "agreement_probability", "alternative_path")
+                                   "agreement_probability", "alternative_path", "minimum_row_probability", "trace")
                if k in item},
             **({"followup_reason": item["followup"]["reason"]} if "reason" in item.get("followup", {}) else {}),
             "side": "source" if left else "target",
@@ -31,8 +31,25 @@ def write_review_html(alignment: AlignmentResult, report: dict, output: Path) ->
         "version": 1, "windows": windows,
         "source_lang": alignment.source_lang, "target_lang": alignment.target_lang,
         **({"pair_range": report["pair_range"]} if "pair_range" in report else {}),
-        **{k: report[k] for k in ("alignment_sha256", "stride", "candidates", "locked_pairs")},
+        "granularity": alignment.granularity,
+        **{k: report[k] for k in ("alignment_sha256", "stride", "candidates", "locked_pairs") if k in report},
     }
+    if report.get("mode") == "proofread":
+        from bookalign.align.queues import build_queues
+        from bookalign.proof_queries import samples
+
+        chapters = [{k: v for k, v in c.items() if k != "checks"} for c in report["chapters"]]
+        for chapter in chapters:
+            if chapter["status"] in ("agree", "bypassed") and report["scope"] != "chapters":
+                continue
+            block = build_queues(alignment, *chapter["pairs"], report["level"])
+            chapter["preview"] = {"source": samples(block.left), "target": samples(block.right)}
+            preferred = chapter.get("comparison", {}).get("preferred_block")
+            if preferred is not None and preferred != chapter["block"]:
+                other = build_queues(alignment, *chapters[preferred]["pairs"], report["level"])
+                chapter["preview"]["neighbor"] = samples(other.right)
+        payload.update(kind="proofread", selection=report["selection"], coverage=report["coverage"],
+                       scope=report["scope"], level=report["level"], chapters=chapters, skipped=report["skipped"])
     encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     encoded = encoded.replace("&", r"\u0026").replace("<", r"\u003c").replace(">", r"\u003e")
     page = Path(__file__).with_name("review_template.html").read_text(encoding="utf-8")

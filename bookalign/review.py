@@ -39,14 +39,16 @@ class ReviewTask:
         return self.offset + self.window.stop
 
 
-def _chapter_ranges(alignment: AlignmentResult):
+def _chapter_ranges(alignment: AlignmentResult, *, isolate_crossings: bool = False):
     """Stop at chapter, user slice and human correction boundaries."""
     start = 0
     last = [None, None]
     for index, pair in enumerate(alignment.pairs):
         if not pair.source and not pair.target:
             raise ValueError(f"Empty alignment step at pair {index}")
-        if pair.locked:
+        if pair.locked or (isolate_crossings and any(
+            len({s.chapter_idx for s in units}) > 1 for units in (pair.source, pair.target)
+        )):
             if start < index:
                 yield start, index
             start = index + 1
@@ -255,13 +257,13 @@ def review(
 
 
 def write_review_artifacts(
-    source: Path, output: Path, html: Path | None = None, **options,
+    source: Path, output: Path, html: Path | None = None, *, evaluator=review, **options,
 ) -> tuple[AlignmentResult, dict]:
     """Render a queue and an optional editor from one immutable file snapshot."""
     session = options.get("session")
     check_outputs([source], [output, html], directories=[session.cache_dir] if session else [])
     alignment, identity = load_alignment_snapshot(source)
-    result = review(alignment, **options)
+    result = evaluator(alignment, **options)
     result["alignment_sha256"] = identity
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text(json.dumps(result, indent=2, allow_nan=False), encoding="utf-8")
@@ -270,6 +272,40 @@ def write_review_artifacts(
 
         write_review_html(alignment, result, html)
     return alignment, result
+
+
+def add_decision_options(parser: argparse.ArgumentParser) -> None:
+    parser.add_argument("--dm", choices=("off", "replay", "jev", "gemini-replay", "gemini"), default="off",
+                        help="Only jev and gemini send selected passages to a provider and may incur charges. "
+                             "Use replay for Jev or gemini-replay for Gemini to read the local cache only.")
+    parser.add_argument("--env-file", type=Path, help="Explicit Gemini settings file, only with --dm gemini")
+    parser.add_argument("--cache-dir", type=Path, help="Default: decision-cache beside the report")
+    parser.add_argument("--max-requests", type=int, default=250)
+    parser.add_argument("--max-input-tokens", type=int, help="Default 200000 (Jev) or 300000 (Gemini)")
+    parser.add_argument("--max-usd", help="Default 0.01 (Jev) or 0.03 (Gemini)")
+
+
+def decision_session(parser: argparse.ArgumentParser, args) -> DecisionSession | None:
+    if args.dm == "jev" and not os.environ.get("TYPESAFE_API_KEY"):
+        parser.error("Live Jev requires TYPESAFE_API_KEY")
+    if args.env_file:
+        if args.dm != "gemini":
+            parser.error("--env-file requires --dm gemini")
+        if any(p and p.resolve() == args.env_file.resolve() for p in (args.alignment, args.output, args.html)):
+            parser.error("Keep the settings file separate from the input and review artifacts")
+    if args.dm == "off":
+        return None
+    if args.dm == "gemini":
+        check_outputs([args.env_file], [args.output, args.html])
+        backend = GeminiBackend.from_environment(args.env_file)
+    elif args.dm == "gemini-replay":
+        backend = GeminiBackend()
+    else:
+        backend = JevBackend()
+    return DecisionSession(
+        backend, args.cache_dir or args.output.parent / "decision-cache", live=args.dm in ("jev", "gemini"),
+        max_requests=args.max_requests, max_input_tokens=args.max_input_tokens, max_usd=args.max_usd,
+    )
 
 
 def main() -> None:
@@ -286,40 +322,14 @@ def main() -> None:
     parser.add_argument("--audit-batch-size", type=int, help="Audit windows per request, 1–8 (default 4)")
     parser.add_argument("--followup-batch-size", type=int, help="Cascade follow-ups per request, 1–4 (default 1)")
     parser.add_argument("--threshold", type=float, default=0.85, help="Advisory only. Never applies changes")
-    parser.add_argument("--dm", choices=("off", "replay", "jev", "gemini-replay", "gemini"), default="off",
-                        help="Only jev and gemini send selected passages to a provider and may incur charges. "
-                             "Use replay for Jev or gemini-replay for Gemini to read the local cache only.")
-    parser.add_argument("--env-file", type=Path, help="Explicit Gemini settings file, only with --dm gemini")
-    parser.add_argument("--cache-dir", type=Path, help="Default: decision-cache beside the report")
-    parser.add_argument("--max-requests", type=int, default=250)
-    parser.add_argument("--max-input-tokens", type=int, help="Default 200000 (Jev) or 300000 (Gemini)")
-    parser.add_argument("--max-usd", help="Default 0.01 (Jev) or 0.03 (Gemini)")
+    add_decision_options(parser)
     args = parser.parse_args()
     if args.audit_batch_size is not None and args.mode not in ("audit", "cascade"):
         parser.error("--audit-batch-size requires --mode audit or cascade")
     if args.followup_batch_size is not None and args.mode != "cascade":
         parser.error("--followup-batch-size requires --mode cascade")
-    if args.dm == "jev" and not os.environ.get("TYPESAFE_API_KEY"):
-        parser.error("Live Jev requires TYPESAFE_API_KEY")
-    if args.env_file:
-        if args.dm != "gemini":
-            parser.error("--env-file requires --dm gemini")
-        if any(p and p.resolve() == args.env_file.resolve() for p in (args.alignment, args.output, args.html)):
-            parser.error("Keep the settings file separate from the input and review artifacts")
-    session = None
     try:
-        if args.dm != "off":
-            if args.dm == "gemini":
-                check_outputs([args.env_file], [args.output, args.html])
-                backend = GeminiBackend.from_environment(args.env_file)
-            elif args.dm == "gemini-replay":
-                backend = GeminiBackend()
-            else:
-                backend = JevBackend()
-            session = DecisionSession(
-                backend, args.cache_dir or args.output.parent / "decision-cache", live=args.dm in ("jev", "gemini"),
-                max_requests=args.max_requests, max_input_tokens=args.max_input_tokens, max_usd=args.max_usd,
-            )
+        session = decision_session(parser, args)
         _, result = write_review_artifacts(
             args.alignment, args.output, args.html, session=session, mode=args.mode,
             threshold=args.threshold, stride=args.stride, candidates=args.candidates,

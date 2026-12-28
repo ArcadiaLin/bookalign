@@ -60,6 +60,19 @@ progress::-webkit-progress-value{background:var(--dark);border-radius:2px}
 main{min-width:0;display:flex;flex-direction:column;position:relative;overflow:hidden}
 #scroll{overflow-y:auto;flex:1;padding:28px clamp(20px,4vw,62px) 46px}
 #reader,.foot{max-width:1100px;margin:0 auto}
+#proof{max-width:1100px;margin:0 auto 18px;background:var(--soft);border-radius:8px;color:var(--dark)}
+#proof.warn{background:var(--sand);color:var(--warm)}
+#proof summary,#trace summary{cursor:pointer;font-weight:600;padding:11px 15px;font-size:13px}
+#chapters{max-height:280px;overflow:auto;padding:0 15px 12px;font-size:13px;color:var(--ink)}
+#chapters .chapter{border-top:1px solid #55756833;padding:9px 0;display:flex;flex-wrap:wrap;gap:6px 12px;align-items:center}
+#chapters button{padding:4px 9px;margin-left:auto;font-size:12px}
+#chapters details[open]{flex-basis:100%;background:var(--paper);border-radius:6px;padding:0 12px 8px}
+#chapters details summary{padding:4px 0;color:var(--dark)}
+#chapters details p{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.75;margin:5px 0}
+#trace{background:var(--paper);border:1px solid var(--line);border-radius:7px;margin-top:13px;color:var(--subtle)}
+#turns{font-variant-numeric:tabular-nums;display:grid;gap:6px;padding:0 16px 12px;font-size:13px}
+#turns span{color:var(--ink)}
+#turns p{display:flex;flex-wrap:wrap;gap:5px 16px}
 .navigation,.reading,.foot{justify-content:space-between;flex-wrap:wrap}
 .navigation{margin-bottom:19px}
 #place{font-weight:500;color:var(--subtle);font-size:13px}
@@ -169,6 +182,10 @@ select{max-width:100%;padding-right:22px}
   </aside>
   <main>
     <div id="scroll">
+      <details id="proof" hidden>
+        <summary id="coverage"></summary>
+        <div id="chapters"></div>
+      </details>
       <div id="clear" hidden>
         <svg viewBox="0 0 50 50" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="25" cy="25" r="21"/><path d="m15 26 7 7 14-16"/></svg>
         <h1 id="cleartitle"></h1><p id="cleartext" class="muted"></p>
@@ -183,6 +200,10 @@ select{max-width:100%;padding-right:22px}
         </div>
         <h1 id="title"></h1>
         <p id="sub"></p>
+        <details id="trace" hidden>
+          <summary id="trace-title"></summary>
+          <div id="turns"></div>
+        </details>
         <div class="reading">
           <div class="line">
             <select id="paths" aria-label="查看对齐方案"></select>
@@ -233,10 +254,16 @@ const text = (tag,value,cls="") => {
   return el;
 };
 const reasons = {one_sided:"单边段落",low_margin:"路径代价接近",split_merge:"拆分与合并",spot_check:"间隔抽检",manual:"指定范围校对"};
+Object.assign(reasons,{queue_mismatch:"逐行核对发现疑点",uncertain_rows:"配对仍待核实"});
 const waiting = {
   local_only:"本地规则标记", cache_miss:"本地无缓存", budget:"预算已用完",
   possible_mismatch:"模型提示错位", uncertain_audit:"模型无法确定",
   conflicting_decisions:"筛查和逐段判断不一致",
+  uncertain_chapter:"章节仍待核对",uncertain_rows:"证据不足",isolated_mismatch:"请检查相邻配对",
+  incomplete_context:"邻行未核对，暂不推进",
+  one_sided:"只含单侧内容",both_unmatched:"双方都缺少对应",no_anchor:"未找到重新对应的位置",
+  uncertain_link:"对应位置不确定",nonreciprocal:"正反向选择不一致",unconfirmed_tail:"末尾仍未对应",
+  lookahead:"保留下一行上下文",closed:"两侧已接回原路径",
   uncertain_choice:"选项把握不足", uncertain_window:"窗口边界存疑", no_links:"未找到对应",
   missing_option:"候选不足", incompatible_links:"局部判断冲突", no_alternative:"缺少可选路径",
   backend_error:"模型请求失败", backend_stopped:"远程请求已停止", oversized_window:"窗口过长",
@@ -378,6 +405,85 @@ function showPath(path, editing=false) {
   draw();
 }
 
+const percent = value => Math.round(value*100)+"%";
+function showCoverage() {
+  if(data.kind!=="proofread") return;
+  const c=data.coverage, panel=$("proof"), list=$("chapters");
+  const held=data.chapters.filter(b=>b.status==="hold").length;
+  const names={hold:"暂停，先核对章节",agree:"章节相符",uncertain:"章节存疑",one_sided:"单侧内容",
+    pending:"未取得判断",bypassed:"略过章节判断"};
+  panel.hidden=false;
+  panel.open=!items.length||held>0;
+  panel.classList.toggle("warn",!!(held||c.unchecked_pairs||c.unanswered_followups));
+  $("coverage").textContent="章节与进度　·　核对 "+c.screened_pairs+" / "+c.selected_pairs+" 个配对　·　锁定 "+
+    c.locked_pairs+"　·　未核对 "+c.unchecked_pairs+(held?"　·　暂停 "+held+" 处":"")+
+    (c.unanswered_followups?"　·　追问未完成 "+c.unanswered_followups+" 次":"");
+  list.append(text("p","文档编号从 1 开始。配对区间从 0 开始，不含终点。章节概率来自抽样，未经校准。","muted"));
+  if(c.first_unchecked_pair!==null) list.append(text("p","首个未核对配对　"+c.first_unchecked_pair,"signal"));
+  for(const s of data.skipped) if(s.reason==="cross_chapter")
+    list.append(text("p","配对 "+s.pairs[0]+" 横跨章节，请先核对边界。","signal"));
+  if(c.retained_source||c.retained_target) list.append(text("p","另有 "+c.retained_source+" 个原文单元、"+
+    c.retained_target+" 个译文单元在配对之外，本轮未检查。","muted"));
+  const doc=n=>n===null?"—":n+1;
+  for(const block of data.chapters) {
+    const row=text("div","","chapter"), [start,stop]=block.pairs;
+    const other=block.comparison?.options?.find(o=>o.block===block.comparison.preferred_block);
+    row.append(text("strong","文档 "+doc(block.source_spine)+" ↔ "+doc(block.target_spine)),
+      text("span","配对 ["+start+", "+stop+") · 已查 "+block.screened_pairs),
+      text("span",names[block.status]+(block.probability!==undefined?" "+percent(block.probability):""),
+        block.status==="hold"?"signal":""));
+    if(block.reason) row.append(text("span",waiting[block.reason]||block.reason,"muted"));
+    if(other&&other.block!==block.block) row.append(text("span","另查译文文档 "+doc(other.target_spine)+
+      "（"+percent(other.probability)+"）","signal"));
+    if(block.comparison?.reason) row.append(text("span","邻章对照未完成 · "+
+      (waiting[block.comparison.reason]||block.comparison.reason),"signal"));
+    if(block.comparison?.preferred_block===null)
+      row.append(text("span","候选均不确定（"+percent(block.comparison.none_probability)+"）","muted"));
+    if(block.preview) {
+      const preview=text("details","");
+      preview.append(text("summary","对照章节节选"));
+      for(const [side,label] of [["source","原文"],["target","当前译文"],["neighbor","相邻候选译文"]]) {
+        const snippets=block.preview[side];
+        if(snippets?.length) preview.append(text("strong",label),text("p",snippets.join(" … ")));
+      }
+      preview.append(text("code","--scope rows --pair-range "+start+" "+stop));
+      row.append(preview);
+    }
+    const first=items.findIndex(w=>w.pairs[0]>=start&&w.pairs[0]<stop);
+    if(first!==-1) {
+      const jump=text("button","查看疑点");
+      jump.onclick=()=>{panel.open=false;filter="all";openWindow(first)};
+      row.append(jump);
+    }
+    list.append(row);
+  }
+}
+
+function showTrace(w) {
+  const details=$("trace"), turns=$("turns");
+  details.hidden=!w.trace?.length;
+  details.open=false;
+  turns.replaceChildren();
+  if(details.hidden) return;
+  $("trace-title").textContent="双向核对　·　"+w.trace.length+" 轮　·　"+
+    (waiting[w.trace[w.trace.length-1].stop]||"查看推进过程");
+  for(const [index,turn] of w.trace.entries()) {
+    const row=text("p",""), moved=[0,0];
+    if(turn.advance) for(const step of turn.advance.split(" ")) {
+      step.split(":").forEach((n,k)=>{moved[k]+=Number(n)});
+    }
+    row.append(text("strong","第 "+(index+1)+" 轮"),
+      text("span","原文 "+turn.source[0]+" → "+(turn.source[0]+moved[0])),
+      text("span","译文 "+turn.target[0]+" → "+(turn.target[0]+moved[1])),
+      text("span",waiting[turn.stop]||turn.stop));
+    if(turn.advance) row.append(text("code",turn.advance));
+    if(turn.weakest_choice!==undefined) row.append(text("span","最低选择概率 "+percent(turn.weakest_choice)));
+    turns.append(row);
+  }
+  turns.append(text("small","数字为当前章节或切片内的"+(data.level==="paragraph"?"段落":"单元")+
+    "位置。下方编辑器按原始单元计数。推进只用于比较候选，尚未修改初稿。"));
+}
+
 function openWindow(i) {
   index=i;
   sidebar();
@@ -388,6 +494,13 @@ function openWindow(i) {
   $("hint").textContent="";
   $("scroll").scrollTop=0;
   if(!w) {
+    if(data.kind==="proofread"&&!items.length) {
+      const unchecked=data.coverage.unchecked_pairs>0||data.coverage.unanswered_followups>0;
+      $("clear").querySelector("svg").hidden=unchecked;
+      $("cleartitle").textContent=unchecked?"仍有待核对的范围":"本轮没有可编辑疑点";
+      $("cleartext").textContent="请查看上方的章节与进度。只有拿到逐行判断的配对才计入已核对。";
+      return;
+    }
     $("cleartitle").textContent=!items.length?"没有待查窗口":filter==="flags"?"已查看全部分歧":
       filter==="open"?"已完成本轮校对":"还没有确认记录";
     $("cleartext").textContent=!items.length?"本次规则和抽样未选中可复核的范围。已锁定 "+data.locked_pairs+" 行。":
@@ -401,7 +514,10 @@ function openWindow(i) {
   $("place").textContent="窗口 "+label(i)+" / "+items.length+"　·　"+(w.side==="target"?"译文":"原文")+" · 文档 "+(w.spine+1)+" · 第 "+(w.paragraph+1)+" 段起";
   $("place").title="配对区间　--pair-range "+w.pairs.join(" ");
   $("title").textContent=reason(w);
+  showTrace(w);
   const evidence = [];
+  if(w.minimum_row_probability!==undefined) evidence.push("最低逐行同意概率 "+percent(w.minimum_row_probability));
+  if(w.trace&&w.weakest_choice!==undefined) evidence.push("最低双向选择概率 "+percent(w.weakest_choice));
   if(w.agreement_probability!==undefined) evidence.push("同意原配对 "+Math.round(100*w.agreement_probability)+"%");
   if(w.valid_probability!==undefined) evidence.push("窗口判断 "+Math.round(100*w.valid_probability)+"%",
     "最低选项 "+Math.round(100*w.weakest_choice)+"%");
@@ -412,8 +528,9 @@ function openWindow(i) {
   $("status").textContent=done(i)?"已确认":w.status==="suggest"?"模型建议改动":
     w.status==="agree"?"模型同意原方案":w.followup_reason?"追问未完成 · "+(waiting[w.followup_reason]||"待确认"):
     w.alternative_path?"有备选 · 证据不足":(waiting[w.reason]||"待确认");
-  $("src").replaceChildren("原文 · "+language(data.source_lang),text("span",w.source.length+" 段"));
-  $("tgt").replaceChildren("译文 · "+language(data.target_lang),text("span",w.target.length+" 段"));
+  const unit=data.granularity==="sentence"?" 句":" 段";
+  $("src").replaceChildren("原文 · "+language(data.source_lang),text("span",w.source.length+unit));
+  $("tgt").replaceChildren("译文 · "+language(data.target_lang),text("span",w.target.length+unit));
   showPath(decisions.get(w.id)||w.candidates[0]);
 }
 
@@ -517,6 +634,7 @@ document.addEventListener("drop", e=>{
 window.addEventListener("beforeunload",e=>{
   if(dirty&&decisions.size){e.preventDefault();e.returnValue=""}
 });
+showCoverage();
 openWindow(items.length?0:-1);
 </script>
 </body>

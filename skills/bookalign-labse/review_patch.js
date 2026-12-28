@@ -4,7 +4,7 @@
 const encode = steps => steps.map(([a,b]) => a+":"+b).join(" ");
 
 function parse(w, path) {
-  if(typeof path !== "string" || path.length > 2000) throw Error("请输入有效的配对路径。");
+  if(typeof path !== "string" || path.length > Math.max(2000,6*(w.source.length+w.target.length))) throw Error("请输入有效的配对路径。");
   let l=0, r=0;
   const steps = path.trim().split(/\s+/).map(part => {
     if(!/^\d+:\d+$/.test(part)) throw Error("用数字和英文冒号表示一行，例如 1:0。");
@@ -27,6 +27,9 @@ function makePatch(data, decisions) {
       id:w.id,pairs:w.pairs,original:w.candidates[0],path:decisions.get(w.id)
     });
   }
+  if(data.kind==="proofread") {
+    return {version:1,alignment_sha256:data.alignment_sha256,kind:data.kind,selection:data.selection,edits};
+  }
   return {version:1,alignment_sha256:data.alignment_sha256,stride:data.stride,candidates:data.candidates,
     ...(data.pair_range ? {pair_range:data.pair_range} : {}),edits};
 }
@@ -34,6 +37,7 @@ function makePatch(data, decisions) {
 function readPatch(data, incoming) {
   const byId = new Map(data.windows.map(w=>[w.id,w]));
   if(incoming.version!==1||incoming.alignment_sha256!==data.alignment_sha256||
+     incoming.kind!==data.kind||JSON.stringify(incoming.selection)!==JSON.stringify(data.selection)||
      JSON.stringify(incoming.pair_range)!==JSON.stringify(data.pair_range)||
      incoming.stride!==data.stride||incoming.candidates!==data.candidates||!Array.isArray(incoming.edits)||
      !incoming.edits.length) throw Error();

@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import argparse
+from bisect import bisect_right
 from dataclasses import replace
 from hashlib import sha256
 import json
@@ -12,7 +13,29 @@ from pathlib import Path
 from align.path import decode, encode, spans
 from alignment_json import load_alignment_snapshot, save_alignment_result
 from models.types import AlignedPair, AlignmentResult
-from review import plan_reviews
+from review import _chapter_ranges, plan_reviews
+
+
+def _proof_windows(alignment: AlignmentResult, edits: dict) -> dict:
+    """Recheck dynamic windows without rerunning a model or trusting its path."""
+    selection = edits.get("selection")
+    if (not isinstance(selection, list) or len(selection) != 2 or any(type(n) is not int for n in selection)
+            or not 0 <= selection[0] < selection[1] <= len(alignment.pairs)):
+        raise ValueError("Invalid proofread selection")
+    blocks = list(_chapter_ranges(alignment, isolate_crossings=True))
+    windows = {}
+    for edit in edits["edits"]:
+        bounds = edit.get("pairs") if isinstance(edit, dict) else None
+        if not isinstance(bounds, list) or len(bounds) != 2 or any(type(n) is not int for n in bounds):
+            raise ValueError("Invalid proofread window")
+        start, stop = bounds
+        pos = bisect_right(blocks, start, key=lambda b: b[0]) - 1
+        if (not selection[0] <= start < stop <= selection[1]
+                or pos < 0 or stop > blocks[pos][1]):
+            raise ValueError("Outside the selected range or crossing a chapter, slice or lock")
+        path = encode((len(p.source), len(p.target)) for p in alignment.pairs[start:stop])
+        windows[f"window-{start:06d}"] = (start, stop, path)
+    return windows
 
 
 def _rebuild(pairs: list[AlignedPair], path: str) -> list[AlignedPair]:
@@ -38,11 +61,14 @@ def apply_corrections(alignment: AlignmentResult, edits: dict, *, alignment_sha2
         raise ValueError("Corrections belong to a different alignment. Reopen the original JSON.")
     if not edits["edits"]:
         raise ValueError("No confirmed windows to apply")
-    stride, candidates = edits.get("stride"), edits.get("candidates")
-    if type(stride) is not int or type(candidates) is not int:
-        raise ValueError("Invalid review settings")
-    tasks = plan_reviews(alignment, stride=stride, candidates=candidates, pair_range=edits.get("pair_range"))
-    windows = {f"window-{t.start:06d}": t for t in tasks}
+    if edits.get("kind") == "proofread":
+        windows = _proof_windows(alignment, edits)
+    else:
+        stride, candidates = edits.get("stride"), edits.get("candidates")
+        if "kind" in edits or type(stride) is not int or type(candidates) is not int:
+            raise ValueError("Invalid review settings")
+        tasks = plan_reviews(alignment, stride=stride, candidates=candidates, pair_range=edits.get("pair_range"))
+        windows = {f"window-{t.start:06d}": (t.start, t.stop, encode(t.window.candidates[0])) for t in tasks}
     changes = []
     for edit in edits["edits"]:
         if not isinstance(edit, dict) or not isinstance(edit.get("id"), str):
@@ -50,9 +76,9 @@ def apply_corrections(alignment: AlignmentResult, edits: dict, *, alignment_sha2
         task = windows.pop(edit["id"], None)
         if task is None:
             raise ValueError("Unknown, locked or repeated review window")
-        start, stop = task.start, task.stop
+        start, stop, original = task
         if (edit.get("pairs") != [start, stop] or any(type(n) is not int for n in edit["pairs"])
-                or edit.get("original") != encode(task.window.candidates[0])):
+                or edit.get("original") != original):
             raise ValueError("Window boundaries or original path changed")
         group = alignment.pairs[start:stop]
         if any(p.locked or p.job_id != group[0].job_id for p in group):

@@ -15,21 +15,32 @@ from alignment_json import load_alignment_snapshot  # noqa: E402
 
 def inspect_queue(source: Path, report_path: Path, *, window_id: str | None = None,
                   offset: int = 0, limit: int = 1, max_chars: int = 1200, flags_only: bool = False,
-                  below_agreement: float | None = None) -> dict:
+                  below_agreement: float | None = None, chapters_only: bool = False) -> dict:
     if offset < 0 or not 1 <= limit <= 5 or not 0 <= max_chars <= 4096:
         raise ValueError("Expected offset >= 0, limit 1–5 and max-chars 0–4096")
     report = json.loads(report_path.read_text(encoding="utf-8"))
     alignment, identity = load_alignment_snapshot(source)
     if report.get("version") != 1 or report.get("alignment_sha256") != identity:
         raise ValueError("Review belongs to a different alignment. Regenerate the queue.")
-    items = sorted(report["windows"], key=lambda w: w["rank"])
+    proof = report.get("mode") == "proofread"
     extras = {}
+    if proof:
+        extras = {key: report[key] for key in ("selection", "chapter_counts", "coverage", "level", "scope")}
+    if chapters_only:
+        if not proof or window_id or flags_only or below_agreement is not None:
+            raise ValueError("Use --chapters-only alone with a proofread report")
+        blocks = report["chapters"]
+        return {"total": len(blocks), **extras, "chapters": [
+            {k: v for k, v in b.items() if k != "checks"} for b in blocks[offset:offset + limit]
+        ]}
+    items = sorted(report["windows"], key=lambda w: w["rank"])
     if below_agreement is not None:
-        if report.get("mode") not in ("audit", "cascade") or not 0 < below_agreement <= 1 or flags_only:
-            raise ValueError("Use --below-agreement in (0, 1] alone with an audit or cascade report")
-        extras["unscored"] = sum("agreement_probability" not in w for w in items)
-        items = [w for w in items if w.get("agreement_probability", 1) < below_agreement]
-        items.sort(key=lambda w: w["agreement_probability"])
+        if report.get("mode") not in ("audit", "cascade", "proofread") or not 0 < below_agreement <= 1 or flags_only:
+            raise ValueError("Use --below-agreement in (0, 1] alone with an audit, cascade or proofread report")
+        score = "minimum_row_probability" if proof else "agreement_probability"
+        extras["unscored"] = sum(score not in w for w in items)
+        items = [w for w in items if w.get(score, 1) < below_agreement]
+        items.sort(key=lambda w: w[score])
     if flags_only:
         items = [w for w in items if w["status"] in ("flag", "suggest") or "alternative_path" in w]
     if window_id:
@@ -41,11 +52,20 @@ def inspect_queue(source: Path, report_path: Path, *, window_id: str | None = No
     rows = []
     for item in selected:
         start, stop = item["pairs"]
-        if not 0 <= start < stop <= len(alignment.pairs) or stop - start > 32:
+        if not 0 <= start < stop <= len(alignment.pairs) or (not proof and stop - start > 32):
             raise ValueError("Invalid review window")
         row = {k: item[k] for k in ("id", "rank", "pairs", "reasons", "status", "reason", "candidates",
                                     "suggested_path", "valid_probability", "weakest_choice",
-                                    "agreement_probability", "alternative_path") if k in item}
+                                    "agreement_probability", "alternative_path", "minimum_row_probability") if k in item}
+        if proof:
+            row["turns"] = len(item["trace"])
+            if row["turns"]:
+                row["stop"] = item["trace"][-1]["stop"]
+            if stop - start > 32:
+                # Keep the agent context bounded even for very long drifts.
+                for field in ("candidates", "suggested_path", "alternative_path"):
+                    row.pop(field, None)
+                row["paths_in_report"] = True
         if "reason" in item.get("followup", {}):
             row["followup_reason"] = item["followup"]["reason"]
         if max_chars:
@@ -71,12 +91,14 @@ def main():
     parser.add_argument("--max-chars", type=int, default=1200, help="Per-window text budget, 0 for metadata only")
     model = parser.add_mutually_exclusive_group()
     model.add_argument("--flags-only", action="store_true", help="Only disagreements, suggestions and alternatives")
-    model.add_argument("--below-agreement", type=float, help="Audit or cascade. Show lowest agreement first")
+    model.add_argument("--below-agreement", type=float, help="Audit, cascade or proofread. Show lowest agreement first")
+    model.add_argument("--chapters-only", action="store_true", help="Proofread chapter decisions without any text")
     args = parser.parse_args()
     try:
         result = inspect_queue(args.alignment, args.report, window_id=args.window,
                                offset=args.offset, limit=args.limit, max_chars=args.max_chars,
-                               flags_only=args.flags_only, below_agreement=args.below_agreement)
+                               flags_only=args.flags_only, below_agreement=args.below_agreement,
+                               chapters_only=args.chapters_only)
     except (OSError, ValueError, TypeError, KeyError) as error:
         parser.error(str(error))
     print(json.dumps(result, ensure_ascii=False))
