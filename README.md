@@ -4,7 +4,7 @@
 
 **普通电脑就能做段落对照。** 安装基础依赖后，抽取、对齐、校对和重建都可离线运行，无需 GPU、模型权重或 API 密钥。项目主要面向日中、英中小说。句级对齐保留 Bertalign 和 LaBSE 路线。
 
-[本地校对与可选 DM](docs/decision-review.md) · [Agent Skill](skills/bookalign-labse/SKILL.md) · [评测与数据](benchmarks/README.md) · [技术说明](TECHNICAL.md) · [演进路线](docs/roadmap.md)
+[双队列校对](docs/proofreading.md) · [小窗口复核](docs/decision-review.md) · [Agent Skill](skills/bookalign-labse/SKILL.md) · [评测与数据](benchmarks/README.md) · [技术说明](TECHNICAL.md) · [演进路线](docs/roadmap.md)
 
 ## 先试一把
 
@@ -70,6 +70,19 @@ uv run --locked python -m bookalign.epub.audit out/reviewed.epub --output out/li
 
 补丁只能重组已有句段。确认过的窗口会锁定，下一轮复查自动跳过。要撤销，保留原始 JSON，重新导入并导出所需的确认项。只改样式可直接用已有 `--alignment-json-input`，无需重跑对齐。
 
+## 给排好的书再校对一遍
+
+`bookalign.proofread` 可以接在任意对齐器后面。先比章节，发现可疑时与邻章对照。再按段落找连续错位，让原文和译文独立往前走。检查句级初稿时，页面和补丁仍保留原句数。确认后才会写入新的 JSON。
+
+```sh
+uv run --locked python -m bookalign.proofread out/alignment.json --focus --output out/proof-plan.json --html out/proof-plan.html
+uv run --locked python -m benchmarks.proofread_eval --output out/proofread-demo
+```
+
+第一条只做本地预检。去掉 `--focus` 可估算全查。第二条独立演示 Gemini 如何检查同一故事的两种初稿，全程离线。打开 `out/proofread-demo/labse/review.html`，点「有分歧」查看被并入上一段的增译。对照 `length/review.html` 的连续错位和 `clock-swapped/review.html` 的换章提示。
+
+已有 TSV、JSONL 或纯文字双语 EPUB 时，用 `bookalign.parallel` 导入。范围、费用、启用模型和确认步骤见[双队列校对手册](docs/proofreading.md)，实测用量和误报见[重放记录](benchmarks/proofread_replay/README.md)。
+
 ## 让 Agent 协助处理疑点
 
 [bookalign-labse](skills/bookalign-labse/SKILL.md) 可以独立分发。适合章节编号漂移、脚注混入正文、一个文档包含多个章节等需要检查上下文的情形。可以这样交代 Agent。
@@ -103,7 +116,7 @@ uv run --locked python -m benchmarks.decision_eval out/dm/fixture.json
 uv run --locked python -m bookalign.review out/dm/fixture.json --output out/dm/report.json --html out/dm/review.html --mode cascade --followup-batch-size 4 --dm gemini-replay --cache-dir benchmarks/gemini_replay
 ```
 
-打开 `out/dm/review.html`，点击「有分歧」并切换到「模型备选（证据不足）」。这次回放中的 6 个备选都与标注一致，均未超过建议阈值。模型不会自动修改配对。尚无独立小说集上的在线 DM 或 LaBSE 对照结果。
+打开 `out/dm/review.html`，点击「有分歧」并切换到「模型备选（证据不足）」。这次回放中的 6 个备选都与标注一致，均未超过建议阈值。模型不会自动修改配对。另有[同粒度 LaBSE 对照](benchmarks/README.md#新增的双向校对与-labse-对照)。现有小样本尚不能推断小说整书效果。
 
 ## 句级对齐与版式
 

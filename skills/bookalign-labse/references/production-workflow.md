@@ -109,3 +109,23 @@ python SKILL/scripts/inspect_review.py draft/alignment.json cascade.json --below
 Send passages only with user authorization for the provider, material and spending limit. Use `--dm gemini` with `GEMINI_API_KEY` or an explicit `--env-file path/to/.env` for Google Gemini Decision 1. The file may specify the pinned model and Google Decisions endpoint or an optional `GEMINI_PROXY`. For Jev use `--dm jev` with `TYPESAFE_API_KEY` in the environment. Keep keys out of commands, artifacts and messages.
 
 Set `--max-requests`, `--max-input-tokens` and `--max-usd` within the agreed limits. Each call reserves a full context (262,144 tokens for Gemini, 65,536 for Jev) until usage is known. If a cap cannot cover the reserve, report that no new request is possible under that cap. Both steps share one invocation's budget. Do not loop to bypass it. Report new requests, input tokens, estimated cost, cache hits and any unconfirmed reservations separately. A DM response never changes the alignment by itself.
+
+
+## Proofread an existing alignment
+
+Start from a native alignment JSON, including earlier Bertalign or LaBSE output. Keep the original file and its book pair. The following commands run locally. Replace SKILL with the unpacked skill directory.
+
+```sh
+python SKILL/proofread.py draft/alignment.json --focus --output plan.json --html plan.html
+python SKILL/scripts/inspect_review.py draft/alignment.json plan.json --chapters-only --limit 3
+python SKILL/proofread.py draft/alignment.json --dm gemini-replay --cache-dir decisions --output proof.json --html proof.html
+python SKILL/scripts/inspect_review.py draft/alignment.json proof.json --below-agreement 0.5 --max-chars 0 --limit 3
+```
+
+- Default planning uses no provider. A replay needs the corresponding cache. A miss leaves an unchecked range. With explicit permission and an agreed budget, use the live provider settings from the previous section. Both chapter excerpts and row questions can contain manuscript text. Review HTML also contains text.
+- Start with `--scope chapters` to screen section correspondence. Inspect `coverage.check_first`, one-sided counts and neighbor probabilities. Hold a questionable chapter for re-planning. Do not move it in a row patch. Chapters are contiguous parts of spine documents bounded by jobs, human locks and the selected range.
+- Full mode checks chapters and then rows. Use `--scope rows --pair-range START STOP` after verifying both sides of that range. The end is exclusive and the first pair is zero. The range can exceed 32 pairs and may include several separately checked chapters. Keep enough context on both sides. `--focus` limits screening to local risks and samples. It can miss long shifts. Omit it for a full pass.
+- Default `--level paragraph` projects sentence alignments onto shared paragraph boundaries. To inspect a large group more closely, use `--level unit` on the original range. The two cursors advance on reciprocal choices. Ambiguous links or unverified edges leave an open question. Never use a reported advance as approval. The editor translates a closed proposal back to the original unit counts.
+- Report `screened_pairs`, `unchecked_pairs`, `unanswered_followups` and retained inventories separately. Repeat with identical inputs and cache to reuse completed judgments within a new authorized budget. An empty window list can mean the budget ran out or chapter checks are pending.
+- Use the existing correction and rebuild commands for native results. External data can enter via `python SKILL/parallel.py import input.jsonl --source-lang en --target-lang zh --output draft/alignment.json`. Each record has `source` and `target` strings or ordered arrays, an optional repeated chapter label `chapter` and optional `locked` flag. Use null for a gap. A headerless two-column TSV can separate chapters with blank rows. A simple paired EPUB is also accepted. Never infer strict alternation from an arbitrary layout.
+- For external text use `python SKILL/parallel.py export reviewed.json --output reviewed.jsonl` or a new `.epub` destination. Native JSON preserves more information than text interchange. External pairs lack original EPUB locations.
