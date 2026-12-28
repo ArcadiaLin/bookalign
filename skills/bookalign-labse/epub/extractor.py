@@ -265,7 +265,12 @@ def _looks_like_author_line(text: str) -> bool:
 
 
 def _looks_like_navigation_block(element, text: str) -> bool:
-    anchors = [child for child in element.iterdescendants() if isinstance(child.tag, str) and _local_tag(child.tag) == 'a']
+    # A paragraph with three or more footnotes is still prose. Count only
+    # navigation candidates, including when the note marker is an image.
+    anchors = [child for child in element.iterdescendants()
+               if isinstance(child.tag, str) and _local_tag(child.tag) == 'a'
+               and not _element_has_note_traits(child)
+               and child.get('role') != 'doc-noteref' and 'duokan-footnote' not in child.get('class', '').split()]
     if not anchors:
         return False
     hrefs = [href for anchor in anchors if (href := anchor.get('href', '').strip())]

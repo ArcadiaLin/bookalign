@@ -378,6 +378,17 @@ def test_extract_segments_filtered_preserve_marks_jump_metadata():
     assert any(fragment.kind == 'id' and fragment.anchor_id == 'note-1' for fragment in segments[1].jump_fragments)
 
 
+def test_many_inline_note_links_do_not_turn_prose_into_a_table_of_contents():
+    from bookalign.epub.extractor import _looks_like_navigation_block
+
+    para = etree.fromstring(b'<p>Read <a href="#fn1"><img src="m.png"/></a> these '
+                            b'<a href="notes.xhtml#note-2">2</a> words '
+                            b'<a href="#n3" role="doc-noteref">3</a>.</p>')
+    assert not _looks_like_navigation_block(para, "Read these words.")
+    nav = etree.fromstring(b'<p><a href="#a">I</a><a href="#b">II</a><a href="#c">III</a></p>')
+    assert _looks_like_navigation_block(nav, "I II III")
+
+
 def test_extract_segments_filtered_preserve_keeps_fnref_style_backlinks():
     book = epub.EpubBook()
     book.set_identifier('jump-backlink-test')
