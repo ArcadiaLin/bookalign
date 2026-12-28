@@ -349,3 +349,21 @@ console.log(JSON.stringify(patch));
     assert "checks" not in summary["chapters"][0] and summary["coverage"]["screened_pairs"] == 14
     summary = inspect("--below-agreement", "0.5", "--max-chars", "0")
     assert "alert(1)" not in str(summary) and summary["windows"][0]["stop"] == "closed"
+
+
+def test_ambiguous_compact_options_get_one_text_comparison_within_budget(tmp_path):
+    class LabelsUnsure(Oracle):
+        def answer(self, query, key, question):
+            if query.mode == "proof_links" and query.questions["s1"]["criteria"]["t1"] == "t1":
+                return choice(question, "unsure")
+            return super().answer(query, key, question)
+
+    book = shifted(6)
+    report = proofread(book, session=session(tmp_path, LabelsUnsure(), max_requests=3))
+    window, = report["windows"]
+    assert window["reason"] == "budget" and report["coverage"]["unanswered_followups"] == 1
+    complete = proofread(book, session=session(tmp_path, LabelsUnsure(), max_requests=1))
+    window, = complete["windows"]
+    assert [t["options"] for t in window["trace"]] == ["labels", "text"]
+    assert window["status"] == "suggest"
+    assert complete["usage"]["cache_hits"] == 3 and complete["usage"]["requests"] == 1

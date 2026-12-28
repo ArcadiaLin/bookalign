@@ -134,15 +134,12 @@ def _walk(block, rows, requests, lookahead, trace):
         return None, None, "isolated_mismatch"
     steps = []
     weakest = 1.0
-    size = lookahead
+    size, labels = lookahead, True
     while i < end_i and j < end_j:
         a, b = min(i + size, end_i), min(j + size, end_j)
         left, right = block.left[i:a], block.right[j:b]
-        query = queue_query(left, right)
-        labels = not requests.accepts(query)
-        if labels:
-            query = queue_query(left, right, labels=True)
-        if not requests.accepts(query) and size > 2 and size <= lookahead:
+        query = queue_query(left, right, labels=labels)
+        if not requests.accepts(query) and size > 2 and size <= lookahead and labels:
             size = max(2, size // 2)
             continue
         req, answers = requests.ask(query, [[rows[0].start, rows[-1].stop]])
@@ -159,17 +156,24 @@ def _walk(block, rows, requests, lookahead, trace):
         prefix = reciprocal_prefix(*queue_answers(query, answers), more_left=a < end_i, more_right=b < end_j)
         turn.update(advance=encode(prefix.steps), stop=prefix.reason)
         if not prefix.steps:
-            # One bounded wider look before abstaining. Never resubmit the same state.
-            if size == lookahead and size < 8 and (a < end_i or b < end_j):
-                size = min(size * 2, 8)
-                continue
+            # At most one second look per cursor position. Widen on an open
+            # edge, or spell out the options when labels alone were ambiguous.
+            if size == lookahead and labels:
+                if size < 8 and (a < end_i or b < end_j):
+                    size = min(size * 2, 8)
+                    continue
+                if prefix.reason in ("nonreciprocal", "uncertain_link") and requests.accepts(
+                    queue_query(left, right, labels=False)
+                ):
+                    labels = False
+                    continue
             return None, None, prefix.reason
         weakest = min(weakest, prefix.weakest)
         turn["weakest_choice"] = prefix.weakest
         i += sum(s for s, _ in prefix.steps)
         j += sum(t for _, t in prefix.steps)
         steps.extend(prefix.steps)
-        size = lookahead
+        size, labels = lookahead, True
         if a == end_i and b == end_j and prefix.reason != "closed":
             return None, None, prefix.reason
     if i != end_i or j != end_j or not steps:
