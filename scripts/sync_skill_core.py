@@ -50,3 +50,5 @@ if __name__ == "__main__":
         print("Standalone skill modules:", ", ".join(paths))
     if args.check and paths:
         raise SystemExit("Run python scripts/sync_skill_core.py to update the skill.")
+    "align/length.py",
+    "align/path.py",

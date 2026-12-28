@@ -6,6 +6,7 @@ import argparse
 from pathlib import Path
 
 from bookalign.align.bertalign_adapter import BertalignAdapter
+from bookalign.align.length import LengthAligner
 from bookalign.pipeline import run_bilingual_epub_pipeline
 
 
@@ -19,6 +20,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('output_epub', help='Output bilingual EPUB path.')
     parser.add_argument('--source-lang', default='ja', help='Source language code. Default: ja')
     parser.add_argument('--target-lang', default='zh', help='Target language code. Default: zh')
+    parser.add_argument(
+        '--aligner', choices=('bertalign', 'length', 'length-rules'), default='bertalign',
+        help='Bertalign sentences (default) or offline CPU paragraphs, with optional rules.',
+    )
     parser.add_argument(
         '--builder-mode',
         default='source_layout',
@@ -82,9 +87,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
-    args = build_parser().parse_args()
+    parser = build_parser()
+    args = parser.parse_args()
     aligner = None
-    if args.alignment_json_input is None:
+    if args.alignment_json_input is None and args.aligner != 'bertalign':
+        if args.writeback_mode == 'inline' or args.enable_local_realign:
+            parser.error('Length alignment operates on paragraphs. Use --writeback-mode paragraph without --enable-local-realign.')
+        aligner = LengthAligner(rules=args.aligner == 'length-rules')
+    elif args.alignment_json_input is None:
         aligner = BertalignAdapter(
             model_name=args.model_name,
             device=args.device,
