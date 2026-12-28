@@ -12,7 +12,7 @@ from urllib.parse import unquote, urljoin, urlsplit
 from lxml import etree
 
 from api import extract_book
-from epub.extractor import note_container
+from epub.extractor import is_plate_caption, note_container, reciprocal_notes
 from epub.reader import get_metadata, get_spine_documents, read_epub
 from models.types import AlignmentResult
 from slices import inspect_alignment_side
@@ -27,8 +27,8 @@ _PROMO = re.compile(r"公众号|扫码关注|扫描二维码|关注微信|加微
 
 # Only the builder's Chinese controls and fixed captions pass through here.
 # Never convert metadata, quoted text, original titles or publication content.
-_HANT = str.maketrans("两个书内册单号后处头对导录标点种组译语说读资释阅页顺开关换显继续缩设闭间双“”",
-                      "兩個書內冊單號後處頭對導錄標點種組譯語說讀資釋閱頁順開關換顯繼續縮設閉間雙「」")
+_HANT = str.maketrans("两个书内册单号后处头对导录标点种组译语说读资释阅页顺开关换显继续缩设闭间双编记“”",
+                      "兩個書內冊單號後處頭對導錄標點種組譯語說讀資釋閱頁順開關換顯繼續縮設閉間雙編記「」")
 
 
 def ui_text(language, text):
@@ -73,6 +73,7 @@ class Note:
     backlinks: set = field(default_factory=set)
     references: list = field(default_factory=list)
     continuation: list[Position] = field(default_factory=list)
+    original_number: str = ""
 
 
 @dataclass
@@ -85,6 +86,7 @@ class Volume:
     book: object
     notes: dict[Position, Note] = field(default_factory=dict)
     note_blocks: set[Position] = field(default_factory=set)
+    captions: set[Position] = field(default_factory=set)
     markers: dict = field(default_factory=dict)
     replaceable: set = field(default_factory=set)
     campaigns: set[Position] = field(default_factory=set)
@@ -156,7 +158,28 @@ def _original_volume(book, inventory, side, coverage, *, warnings=None):
                 warnings.append({"code": "note_scan_incomplete", "at": [spine, index]})
             raise ValueError(f"Ambiguous {side} paragraph at {(spine, index)}")
         blocks[spine][index] = nodes[0]
-    return Volume(inventory.language, get_metadata(book), docs, blocks, coverage, book)
+    captions = {(sp, p) for sp, rows in blocks.items() for p, node in rows.items() if is_plate_caption(node)}
+    return Volume(inventory.language, get_metadata(book), docs, blocks, coverage, book, captions=captions)
+
+
+def block_images(volume: Volume):
+    """Locate standalone plates in document order, independently of paragraph extraction."""
+    before, after = defaultdict(list), defaultdict(list)
+    for sp, (_, root) in volume.documents.items():
+        blocks = {node: (sp, p) for p, node in volume.blocks[sp].items()}
+        pending, last = [], None
+        for node in root.iter():
+            if node in blocks:
+                if blocks[node] not in volume.note_blocks:
+                    last = blocks[node]
+                    if pending:
+                        before[last] = pending
+                        pending = []
+            elif tag(node) in ("img", "image") and not any(n in blocks for n in node.iterancestors()):
+                pending.append(node)
+        if pending and last is not None:
+            after[last] = pending
+    return before, after
 
 
 def _check_blocks(volume: Volume):
@@ -257,6 +280,9 @@ def _note_index(volume: Volume, inventory, problems=None):
 
 
     id_map, owners, printed = {}, {}, defaultdict(list)
+    pairs = {node: pair for path, root in volume.documents.values()
+             for node, pair in reciprocal_notes(root, path).items()}
+    ref_ids = {ref: ref.getprevious().get("id") for _, ref in pairs.values()}
     continuation = defaultdict(list)
     for record in inventory.paragraph_segments:
         s = record.segment
@@ -265,7 +291,7 @@ def _note_index(volume: Volume, inventory, problems=None):
         owner = note_container(node)
         if s.paratext_kind == "note_body" or owner is not None:
             if owner is None or not owner.get("id"):
-                owner = node
+                owner = pairs[node][0] if node in pairs else node
             if not owner.get("id"):
                 problem("note_no_id", pos, "Unanchored note")
                 volume.note_blocks.add(pos)
@@ -300,7 +326,7 @@ def _note_index(volume: Volume, inventory, problems=None):
                             raise
                         key = None  # Never follow external links.
                     if key in id_map:
-                        markers[n] = (id_map[key], "", (path, n.get("id") or node.get("id")))
+                        markers[n] = (id_map[key], "", (path, ref_ids.get(n) or n.get("id") or node.get("id")))
                     elif callout:
                         problem("note_broken_link", (spine, index), "Unresolved note link")
                 elif ((tag(n) == "sup" or "super" in n.get("class", "").split())
@@ -321,7 +347,11 @@ def _link_notes(volume: Volume, inventory, restore_printed_notes=False):
         markers = _restore_printed(volume, printed, markers)
     for marker, (pos, prefix, ref) in markers.items():
         if pos not in volume.notes:
-            volume.notes[pos] = Note(pos, len(volume.notes) + 1, prefix, continuation=continuation[pos])
+            # Keep local callout numbers for editions whose notes refer to
+            # each other by number. IDs remain globally unique in the reader.
+            number = re.fullmatch(r"\[(\d{1,6})\]", plain(marker))
+            volume.notes[pos] = Note(pos, len(volume.notes) + 1, prefix, continuation=continuation[pos],
+                                     original_number=number[1] if number else "")
             volume.note_blocks.add(pos)
         note = volume.notes[pos]
         if prefix and note.references:

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 import re
+from urllib.parse import unquote, urljoin
 
 from ebooklib import epub
 from lxml import etree
@@ -59,6 +60,9 @@ def extract_segments(
     tree = root.getroottree()
     segments: list[Segment] = []
     paragraph_idx = 0
+    note_pairs = reciprocal_notes(root, doc.get_name())
+    references = {ref for _, ref in note_pairs.values()}
+    marks = {mark for mark, _ in note_pairs.values()}
 
     for elem in root.iter():
         if not isinstance(elem.tag, str):
@@ -66,8 +70,9 @@ def extract_segments(
         if _has_skipped_ancestor(elem, config):
             continue
         if get_extract_action(elem, config) != ExtractAction.BLOCK_BREAK:
-            continue
-        if is_structural_container(elem, config):
+            if not _loose_span(elem, config):
+                continue
+        elif is_structural_container(elem, config):
             continue
 
         spans = _collect_text_spans(elem, tree, config)
@@ -97,7 +102,11 @@ def extract_segments(
             raw_html,
             config,
             extract_mode=extract_mode,
+            note_refs=references,
         )
+        if elem in note_pairs:
+            alignment_role, paratext_kind = 'retain', 'note_body'
+            filter_reason = 'reciprocal_note' if note_pairs[elem][0].getparent() is elem else 'note_continuation'
         if not should_emit:
             continue
 
@@ -105,6 +114,8 @@ def extract_segments(
             element=elem,
             spans=trimmed_spans,
             boundaries=_build_span_boundaries(trimmed_spans),
+            references=references,
+            marks=marks,
         )
         has_jump_markup = bool(paragraph_jumps)
         is_note_like = paratext_kind == 'note_body' or _is_note_like_block(elem)
@@ -160,6 +171,104 @@ def extract_segments(
     return segments
 
 
+def _loose_span(element, config):
+    """A converter may leave a line outside the paragraphs of a split document."""
+    if _local_tag(element.tag) != "span":
+        return False
+    parent = element.getparent()
+    if (parent is None or _local_tag(parent.tag) != "div" or element.getprevious() is not None
+            or (parent.text or "").strip() or (element.tail or "").strip()
+            or element.getnext() is None or not is_block_element(element.getnext(), config)
+            or not is_structural_container(parent, config)
+            or get_extract_action(element, config) == ExtractAction.SKIP_ENTIRE):
+        return False
+    if any(is_block_element(a, config) and not is_structural_container(a, config)
+           for a in parent.iterancestors()):
+        return False
+    # Never select an inline fragment inside a regular paragraph or a wrapper
+    # which contains other blocks. Use the actual span for CFI and writeback.
+    return not any(is_block_element(child, config) for child in element.iterdescendants()
+                   if isinstance(child.tag, str))
+
+
+def reciprocal_notes(root, document):
+    """Recognize local, numbered callouts and notes with separate empty ID anchors."""
+    notes = [n for n in root.iter() if isinstance(n.tag, str) and _local_tag(n.tag) == 'p'
+             and 'note' in n.get('class', '').split() and len(n) >= 2]
+    if not notes:
+        return {}
+    ids = {}
+    for n in root.iter():
+        if identifier := n.get('id'):
+            ids[identifier] = n if identifier not in ids else None
+
+    def target(link):
+        try:
+            path, sep, key = urljoin(document, link.get('href', '')).partition('#')
+        except ValueError:
+            return None
+        if sep and unquote(path) == document:
+            return ids.get(unquote(key))
+
+    def anchor(n):
+        return (_local_tag(n.tag) == 'a' and n.get('id') and not n.get('href') and not len(n)
+                and not (n.text or '').strip() and not (n.tail or '').strip())
+
+    pairs = {}
+    for note in notes:
+        mark, back = note[:2]
+        if not anchor(mark) or _local_tag(back.tag) != 'a':
+            continue
+        call = target(back)
+        if call is None or not anchor(call):
+            continue
+        ref = call.getnext()
+        if ref is None or _local_tag(ref.tag) != 'a' or target(ref) is not mark:
+            continue
+        number = ''.join(back.itertext()).strip()
+        if (re.fullmatch(r'\[\d{1,6}\]', number) and number == ''.join(ref.itertext()).strip()
+                and len(ref) == 1 and _local_tag(ref[0].tag) == 'sup'):
+            pairs[note] = (mark, ref)
+    # Some glossaries give only the first entry an ID. The callout must
+    # enumerate every term, in the same order, just before the link.
+    for note, pair in list(pairs.items()):
+        for part in _continued_entries(note, pair[1], pairs):
+            pairs[part] = pair
+    return pairs
+
+
+def _continued_entries(note, ref, pairs):
+    """Group only a verified list of plain glosses between consecutive notes."""
+    if _local_tag(ref.getparent().tag) != 'p':
+        return ()
+    entries = []
+    sibling = note.getnext()
+    while sibling is not None and sibling not in pairs:
+        if _local_tag(sibling.tag) != 'p' or sibling.attrib or len(sibling) or (sibling.tail or '').strip():
+            return ()
+        entries.append(sibling)
+        sibling = sibling.getnext()
+    if len(entries) < 2 or sibling is None or (note.tail or '').strip():
+        return ()
+
+    def label(n):
+        return int(''.join(n[1].itertext()).strip()[1:-1])
+
+    if label(sibling) != label(note) + 1:
+        return ()
+    parent = ref.getparent()
+    previous = (parent.text or '') + ''.join(
+        etree.tostring(child, method='text', encoding='unicode') for child in parent[:parent.index(ref)]
+    )
+    context = previous[-512:]
+    for text in [note[1].tail or '', *(n.text or '' for n in entries)]:
+        term = re.match(r'\s*([\w·]{2,40})[（(，,]', text)
+        if not term or term[1] not in context:
+            return ()
+        context = context.partition(term[1])[2]
+    return entries
+
+
 def _should_emit_segment(element, text: str, raw_html: str, config: TagFilterConfig) -> bool:
     should_emit, _, _, _ = _segment_extraction_decision(
         element,
@@ -178,6 +287,7 @@ def _segment_extraction_decision(
     config: TagFilterConfig,
     *,
     extract_mode: str,
+    note_refs=(),
 ) -> tuple[bool, str, str, str]:
     normalized = SentenceSplitter.normalize_text(text)
     if not normalized:
@@ -186,7 +296,7 @@ def _segment_extraction_decision(
     if extract_mode != 'filtered_preserve':
         raise ValueError(f'Unsupported extract_mode: {extract_mode}')
 
-    paratext_kind, filter_reason = _classify_paratext_kind(element, normalized, config)
+    paratext_kind, filter_reason = _classify_paratext_kind(element, normalized, config, note_refs)
     if paratext_kind == 'body':
         return True, 'align', 'body', ''
     return True, 'retain', paratext_kind, filter_reason
@@ -201,18 +311,31 @@ def note_container(element):
     return None
 
 
-def _classify_paratext_kind(element, text: str, config: TagFilterConfig) -> tuple[str, str]:
+def is_plate_caption(element):
+    """An explicit caption directly following a standalone illustration."""
+    if _local_tag(element.tag) != 'p' or not {'img', 'caption', 'figcaption'}.intersection(
+            element.get('class', '').split()):
+        return False
+    plate = element.getprevious()
+    return (plate is not None and _local_tag(plate.tag) in ('p', 'div') and len(plate) == 1
+            and _local_tag(plate[0].tag) == 'img' and bool(plate[0].get('src'))
+            and not ''.join(plate.itertext()).strip() and not (plate.tail or '').strip())
+
+
+def _classify_paratext_kind(element, text: str, config: TagFilterConfig, note_refs=()) -> tuple[str, str]:
     classes = set(element.get('class', '').split())
     element_id = element.get('id', '')
 
     if _element_has_note_traits(element) or note_container(element) is not None:
         return 'note_body', 'note_block'
+    if is_plate_caption(element):
+        return 'caption', 'image_caption'
 
     if classes & {'toc', 'contents'}:
         return 'toc', 'toc_class'
     if re.search(r'(toc|contents|nav)', element_id, re.IGNORECASE):
         return 'toc', 'toc_id'
-    if _looks_like_navigation_block(element, text):
+    if _looks_like_navigation_block(element, text, note_refs):
         return 'toc', 'navigation_block'
 
     if classes & {'title', 'titlepage'}:
@@ -273,12 +396,12 @@ def _looks_like_author_line(text: str) -> bool:
     return capitals >= max(2, len(words) - 1)
 
 
-def _looks_like_navigation_block(element, text: str) -> bool:
+def _looks_like_navigation_block(element, text: str, note_refs=()) -> bool:
     # A paragraph with three or more footnotes is still prose. Count only
     # navigation candidates, including when the note marker is an image.
     anchors = [child for child in element.iterdescendants()
                if isinstance(child.tag, str) and _local_tag(child.tag) == 'a'
-               and not _element_has_note_traits(child)
+               and child not in note_refs and not _element_has_note_traits(child)
                and child.get('role') != 'doc-noteref' and 'duokan-footnote' not in child.get('class', '').split()]
     if not anchors:
         return False
@@ -329,10 +452,10 @@ def _is_note_like_block(element) -> bool:
     return any(_element_has_note_traits(child) for child in element.iterdescendants() if isinstance(child.tag, str))
 
 
-def _nearest_jump_element(node):
+def _nearest_jump_element(node, references):
     current = node
     while current is not None and isinstance(getattr(current, 'tag', None), str):
-        if _local_tag(current.tag) == 'a' and _is_note_href(current.get('href', '')):
+        if current in references or (_local_tag(current.tag) == 'a' and _is_note_href(current.get('href', ''))):
             return current
         current = current.getparent()
     return None
@@ -343,9 +466,12 @@ def _collect_jump_fragments(
     element,
     spans: list[TextSpan],
     boundaries: list[tuple[int, int, TextSpan]],
+    references,
+    marks,
 ) -> list[JumpFragment]:
     fragments: list[JumpFragment] = []
     active_href: str | None = None
+    active_id = ''
     active_start: int | None = None
     active_end: int | None = None
     active_text_parts: list[str] = []
@@ -360,6 +486,7 @@ def _collect_jump_fragments(
                     start=active_start,
                     end=active_end,
                     href=active_href,
+                    anchor_id=active_id,
                 )
             )
         active_href = None
@@ -369,7 +496,7 @@ def _collect_jump_fragments(
 
     for start, end, span in boundaries:
         owner = getattr(span, '_node', None)
-        jump_node = _nearest_jump_element(owner) if owner is not None else None
+        jump_node = _nearest_jump_element(owner, references) if owner is not None else None
         href = (jump_node.get('href') or '').strip() if jump_node is not None else ''
         if not href:
             flush_href()
@@ -377,15 +504,17 @@ def _collect_jump_fragments(
         if href != active_href:
             flush_href()
             active_href = href
+            active_id = jump_node.getprevious().get('id') if jump_node in references else ''
             active_start = start
         active_end = end
         active_text_parts.append(span.text)
     flush_href()
 
-    seen_ids: set[str] = set()
+    # A reciprocal callout already carries its return ID on the href fragment.
+    seen_ids = {f.anchor_id for f in fragments if f.anchor_id}
     for node in [element, *[child for child in element.iterdescendants() if isinstance(child.tag, str)]]:
         anchor_id = (node.get('id') or '').strip()
-        if anchor_id and _is_note_id(anchor_id) and anchor_id not in seen_ids:
+        if anchor_id and (node in marks or _is_note_id(anchor_id)) and anchor_id not in seen_ids:
             fragments.append(
                 JumpFragment(
                     kind='id',
@@ -423,7 +552,7 @@ def _slice_jump_fragments(
                 start=overlap_start - sent_start,
                 end=overlap_end - sent_start,
                 href=fragment.href,
-                anchor_id=fragment.anchor_id,
+                anchor_id=fragment.anchor_id if not text_start else '',
             )
         )
     return sliced

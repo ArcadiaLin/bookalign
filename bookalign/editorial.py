@@ -88,9 +88,16 @@ def _restore(rows, book, sp, side, bounds):
                 extra[side] = [expected[cursor]]
                 restored.append(extra)
                 cursor += 1
-            if expected[cursor:cursor + len(row[side])] != row[side]:
+            # The two halves of a translated passage may straddle a plate.
+            # Restore only a verified caption, preserving the original order.
+            end_at = cursor
+            while end_at < len(expected) and expected[end_at] <= row[side][-1]:
+                end_at += 1
+            actual = expected[cursor:end_at]
+            if [p for p in actual if (sp, p) not in book.captions or p in row[side]] != row[side]:
                 raise ValueError("Split a row containing a note or an interior retained block first")
-            cursor += len(row[side])
+            row[side] = actual
+            cursor = end_at
         restored.append(row)
     for p in expected[cursor:]:
         extra = [[], []]
@@ -168,7 +175,9 @@ def _page(book, side, sp, last, language):
     nodes = list(book.blocks[sp].values())
     role = "reference" if sp < last else "appendix"
     title = ui_text(language, f"{'原书' if side == 'source' else '译本'}资料 {sp + 1}")
-    if any(pos[0] == sp for pos in book.notes):
+    root = book.documents[sp][1]
+    if any(pos[0] == sp and any(ref.getroottree().getroot() is not root for ref in note.references)
+           for pos, note in book.notes.items()):
         role, title = "notes", "注解"
     elif nodes and (tag(nodes[0]) in ("h1", "h2") or len(plain(nodes[0])) <= 32):
         title = plain(nodes[0])
@@ -236,18 +245,53 @@ def draft_plan(edition: Edition) -> dict:
     }
 
 
+def _valid_row(row):
+    return (isinstance(row, list) and len(row) == 2 and any(row)
+            and all(isinstance(ids, list) and all(type(p) is int for p in ids) for ids in row))
+
+
 def _row_offsets(rows):
     """Keep protected rows anchored on both queues, even if one side is empty."""
     offsets = {}
     source = target = 0
     for row in rows:
-        if (not isinstance(row, list) or len(row) != 2 or not any(row)
-                or any(not isinstance(ids, list) or any(type(i) is not int for i in ids) for ids in row)):
+        if not _valid_row(row):
             raise ValueError("Each row must contain two ordered lists of paragraph indices")
         offsets[tuple(map(tuple, row))] = (source, target)
         source += len(row[0])
         target += len(row[1])
     return offsets
+
+
+def row_layout(chapter):
+    """Bind optional typography and plain-text editorial notes to exact paragraph groups."""
+    changes = {}
+    layout = chapter.get("layout", [])
+    if not isinstance(layout, list):
+        raise ValueError("Expected a list of reading layout entries")
+    for item in layout:
+        if not isinstance(item, dict) or not _valid_row(item.get("row")):
+            raise ValueError("Supply the exact reading group for every layout entry")
+        row = item["row"]
+        kind, note = item.get("style", ""), item.get("note", "")
+        join = item.get("join", {})
+        if (not isinstance(join, dict) or set(join).difference(SIDES)
+                or any(not isinstance(ids, list) or not ids
+                       or any(type(p) is not int or p not in row[SIDES.index(side)][1:] for p in ids)
+                       or len(ids) != len(set(ids))
+                       for side, ids in join.items())):
+            raise ValueError("Run-in paragraphs must follow another paragraph in this group")
+        if (row not in chapter["rows"] or row in chapter["breaks"] or row in chapter["headings"]
+                or kind not in ("", "title", "verse") or not isinstance(note, str)
+                or (not kind and not note.strip() and not join)):
+            raise ValueError("Invalid or stale reading layout")
+        if kind == "title" and (row != chapter["rows"][0] or not all(row)):
+            raise ValueError("A chapter title must be the opening bilingual group")
+        key = tuple(map(tuple, row))
+        if key in changes:
+            raise ValueError("Duplicate reading layout")
+        changes[key] = kind, note.strip(), join
+    return changes
 
 
 def validate_plan(edition: Edition, plan: dict):
@@ -280,6 +324,10 @@ def validate_plan(edition: Edition, plan: dict):
             raise ValueError("Missing or changed original chapter title")
         old = _row_offsets(original["rows"])
         new = _row_offsets(ch["rows"])
+        layout = row_layout(ch)
+        if any((side, ch[side], p) in archived for group in layout
+               for side, ids in zip(SIDES, group) for p in ids):
+            raise ValueError("Cannot apply reading layout to an archived group")
         for side, key in enumerate(SIDES):
             if ([p for row in original["rows"] for p in row[side]] !=
                     [p for row in ch["rows"] for p in row[side]]):

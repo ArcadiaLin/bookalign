@@ -177,7 +177,6 @@ body p,
   writing-mode: horizontal-tb !important;
   -webkit-writing-mode: horizontal-tb !important;
   -epub-writing-mode: horizontal-tb !important;
-  direction: ltr !important;
   text-orientation: mixed !important;
   -webkit-text-orientation: mixed !important;
   -epub-text-orientation: mixed !important;
@@ -618,6 +617,7 @@ def _retained_section_title(paratext_kind: str) -> str:
         'frontmatter': '前后附文',
         'backmatter': '前后附文',
         'chapter_heading': '章节标题',
+        'caption': '插图说明',
         'metadata': '其他保留内容',
     }.get(paratext_kind, '其他保留内容')
 
@@ -629,6 +629,13 @@ def _append_retained_target_documents(
     target_book: epub.EpubBook,
     config: SourceLayoutBuilderConfig,
 ) -> None:
+    # Backlinks in the notes can target a retained preface. Its page is
+    # serialized after the notes, so record those locations in advance.
+    if config.include_note_appendix and config.include_extra_target_appendix and config.note_ref_anchor_map:
+        for segment in _collect_retained_target_blocks(alignment, include_notes=False):
+            for key in _collect_raw_html_element_ids(segment):
+                if key in config.note_ref_anchor_map:
+                    config.note_ref_doc_map.setdefault(key, config.retained_extra_doc_name)
     if config.include_note_appendix:
         _append_retained_target_document(
             alignment=alignment,
@@ -712,7 +719,12 @@ def _append_retained_target_document(
             current_doc_name=doc_name,
         )
         block.tail = '\n'
-        main.append(block)
+        if _local_tag(block.tag) == 'li':
+            if _local_tag(main[-1].tag) != 'ul':
+                main.append(_make_xhtml_element(root, 'ul'))
+            main[-1].append(block)
+        else:
+            main.append(block)
         origins.append((segment.chapter_idx, block))
 
     # A table of contents often precedes the headings it references.
@@ -1068,6 +1080,9 @@ def _looks_like_note_ref_anchor_id(anchor_id: str) -> bool:
 
 def _build_note_ref_anchor_map(alignment: AlignmentResult) -> dict[str, str]:
     referenced_note_ref_ids: set[str] = set()
+    for segment in alignment.retained_target_segments:
+        if segment.paratext_kind == 'toc':
+            referenced_note_ref_ids.update(_collect_raw_html_href_ids(segment))
     for segment in _iter_note_like_target_segments(alignment):
         for fragment in segment.jump_fragments:
             if fragment.kind != 'href' or '#' not in fragment.href:
@@ -1389,6 +1404,17 @@ def _render_target_segment_into(
     config: SourceLayoutBuilderConfig,
     current_doc_name: str = '',
 ) -> None:
+    # A paired chapter heading leaves its old document. Retain its landing
+    # point for the translated table of contents, once per paragraph.
+    if segment.paratext_kind == 'chapter_heading' and not segment.text_start:
+        for key in _collect_raw_html_element_ids(segment):
+            if key not in config.note_ref_anchor_map or any(f.anchor_id == key for f in segment.jump_fragments):
+                continue
+            marker = _make_xhtml_element(root, 'a')
+            marker.set('id', _register_note_ref_anchor(
+                anchor_id=key, config=config, current_doc_name=current_doc_name,
+            ))
+            _append_piece(parent, marker)
     anchor_ids = [
         _normalize_note_ref_anchor_id(
             fragment.anchor_id,
@@ -1466,7 +1492,11 @@ def _render_target_segment_into(
         append_markers_at(start)
         if start < end:
             anchor = _make_xhtml_element(root, 'a')
-            if pending_anchor_ids:
+            if fragment.anchor_id:
+                anchor.set('id', _normalize_note_ref_anchor_id(
+                    fragment.anchor_id, config=config, current_doc_name=current_doc_name,
+                ))
+            elif pending_anchor_ids:
                 anchor.set('id', pending_anchor_ids.pop(0))
             anchor.set(
                 'href',
@@ -2063,6 +2093,7 @@ def _normalize_layout_root(root, *, layout_direction: str) -> None:
     body = _find_body(root)
     if body is None:
         return
+    body.set('dir', 'ltr')
 
     main = next(
         (child for child in body if isinstance(child.tag, str) and _has_class(child, 'main')),

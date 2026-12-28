@@ -6,9 +6,9 @@ from __future__ import annotations
 from collections import Counter, defaultdict
 from hashlib import sha256
 
-from editorial import SIDES, PAUSE
+from editorial import SIDES, PAUSE, reading_chapters, row_layout
 from epub.package import Package, add
-from epub.structure import plain, reading_language, tag, ui_text
+from epub.structure import block_images, plain, reading_language, resolve, tag, ui_text
 
 _INLINE = {"ruby", "rt", "rp", "br", "em", "strong", "sub", "sup", "i", "b", "u", "s", "q", "small"}
 _STYLES = {"em-sesame": "stress", "gfont": "date", "sub": "subscript", "tcy": "digits", "kai": "cursive"}
@@ -46,6 +46,30 @@ def _block_id(side, sp, p):
     return f"b-{SIDES[side][0]}{sp}-{p}"
 
 
+def _page_links(books, plan):
+    """Translate original links to page-start headings into generated page names."""
+    mapped = {}
+
+    def register(side, sp, filename):
+        book = books[side]
+        first = book.blocks[sp].get(0)
+        if first is None or tag(first) not in ("h1", "h2") or not first.get("id"):
+            return
+        path, root = book.documents[sp]
+        key = first.get("id")
+        if sum(element.get("id") == key for element in root.iter()) == 1:
+            mapped[side, path, key] = filename
+
+    for number, parts in enumerate(reading_chapters(plan), 1):
+        for part in parts:
+            for side, key in enumerate(SIDES):
+                if any(0 in row[side] for row in part["rows"]):
+                    register(side, part[key], f"ch{number:02}.xhtml")
+    for number, spec in enumerate(plan["pages"], 1):
+        register(SIDES.index(spec["side"]), spec["spine"], f"extra{number:02}.xhtml")
+    return mapped
+
+
 def _styles(node):
     classes = node.get("class", "").split()
     if {"btm", "wb6", "vbooks_author"}.intersection(classes):
@@ -75,13 +99,15 @@ class Typesetter:
         self.locations = {}
         self.archive = {tuple(item) for item in plan["archive"]}
         self.images = set()
+        self.plates = [block_images(book) for book in self.books]
+        self.page_links = _page_links(self.books, plan)
         self.converted = Counter()
 
     def ui(self, text):
         return ui_text(self.languages[1], text)
 
     def _label(self, side, note):
-        return f"{'原' if side == 0 else self.ui('译')}{note.number}"
+        return f"{'原' if side == 0 else self.ui('译')}{note.original_number or note.number}"
 
     def record(self, side, sp, p, kind):
         key = _block_id(side, sp, p)
@@ -100,15 +126,23 @@ class Typesetter:
         self.counts["inline_images" if inline else "plates"] += 1
 
     def _reference(self, parent, side, note, chapter):
-        if not chapter:
-            raise ValueError("A note reference outside the paired chapters needs manual placement")
         key = _note_id(side, note)
+        if not chapter:
+            raise ValueError("Provide a page for the note reference")
         location = self.locations.setdefault(key, (chapter, side, note))
         refid = f"r-{key}-{len(self.links[key]) + 1}"
-        self.links[key].append(f"ch{chapter:02}.xhtml#{refid}")
+        # Local notes on an unpaired preface travel with that page. A cross-page
+        # reference needs a dedicated placement, not a backlink emitted too early.
+        if isinstance(chapter, str) or isinstance(location[0], str):
+            if chapter != location[0]:
+                raise ValueError("Check a shared note crossing a supplementary page")
+            origin = destination = chapter
+        else:
+            origin, destination = f"ch{chapter:02}.xhtml", f"notes{location[0]:02}.xhtml"
+        self.links[key].append(f"{origin}#{refid}")
         self.counts["references"] += 1
         return add(parent, "a", self._label(side, note), cls="marker", id=refid, kind="noteref",
-                   href=f"notes{location[0]:02}.xhtml#{key}", role="doc-noteref")
+                   href=f"{destination}#{key}", role="doc-noteref")
 
     def _copy(self, source, parent, side, sp, chapter, skip, generated):
         book = self.books[side]
@@ -124,6 +158,18 @@ class Typesetter:
                 self.images.update(c for c in n.iterdescendants() if tag(c) == "img")
             elif name in ("img", "image"):
                 self.picture(parent, side, sp, n, inline=True)
+            elif name == "a" and n.get("href") and isinstance(chapter, str):
+                try:
+                    destination = self.page_links.get((side, *resolve(book.documents[sp][0], n.get("href"))))
+                except ValueError:
+                    destination = None
+                child = add(parent, "a" if destination else "span", _clean(n.text) or None)
+                if destination:
+                    child.set("href", destination)
+                    self.counts["heading_links"] += 1
+                else:
+                    self.converted[name] += 1
+                self._copy(n, child, side, sp, chapter, skip, generated)
             else:
                 if name in ("script", "style", "iframe", "object", "audio", "video", "svg", "math", "form"):
                     raise ValueError(f"Unsupported {name} inside a reading block at spine {sp}")
@@ -136,11 +182,21 @@ class Typesetter:
                 self._copy(n, child, side, sp, chapter, skip, generated)
             _append(parent, _clean(n.tail))
 
-    def block(self, parent, side, sp, p, kind, *, chapter=None, heading=False, note=None):
+    def block(self, parent, side, sp, p, kind, *, chapter=None, heading=False, note=None, inline=False):
         book = self.books[side]
         orig = book.blocks[sp][p]
+        caption = (sp, p) in book.captions
+        before, after = self.plates[side]
+        if inline and (caption or (sp, p) in before or (sp, p) in after):
+            raise ValueError("Cannot join paragraphs across an illustration")
+        if caption:
+            parent = add(parent, "figure", cls="illustration")
+            kind = "captions"
         key = self.record(side, sp, p, kind)
-        target = add(parent, "h1" if heading else "p", cls="" if heading else _styles(orig),
+        for image in before.get((sp, p), ()):
+            self.picture(parent, side, sp, image, inline=False)
+        element = "figcaption" if caption else "h1" if heading else "span" if inline else "p"
+        target = add(parent, element, cls="" if heading or inline else _styles(orig),
                      id=key, lang=self.languages[side])
         skip = note.backlinks if note else set()
         prefix = note.prefix if note else ""
@@ -158,6 +214,8 @@ class Typesetter:
         expected = (leading + _as_text(orig, skip | book.replaceable).removeprefix(prefix)).strip()
         if _as_text(target, generated) != expected:
             raise ValueError(f"Changed characters in {key}")
+        for image in after.get((sp, p), ()):
+            self.picture(parent, side, sp, image, inline=False)
         return target
 
     def footnotes(self, chapter, body):
@@ -174,6 +232,7 @@ class Typesetter:
                 self.block(aside, side, *pos, "continued_note_blocks", note=note)
 
     def parallel(self, body, chapter, number, offset=0):
+        layout = row_layout(chapter)
         for index, row in enumerate(chapter["rows"], 1 + offset):
             if row in chapter["headings"] or row in chapter["breaks"]:
                 for side, ids in enumerate(row):
@@ -184,7 +243,19 @@ class Typesetter:
                 continue
             active = [[p for p in ids if (key, chapter[key], p) not in self.archive]
                       for key, ids in zip(SIDES, row)]
+            kind, note, join = layout.get(tuple(map(tuple, row)), ("", "", {}))
+            if note:
+                add(body, "p", self.ui("编校记　") + note, cls="editorial-note", lang=self.languages[1],
+                    id=f"e-{number}-{index}")
+                self.counts["editorial_notes"] += 1
             if not any(active):
+                continue
+            if all((chapter[SIDES[side]], p) in self.books[side].captions
+                   for side, ids in enumerate(active) for p in ids):
+                # A translated caption is part of a plate, not a gap in the original.
+                for side, ids in enumerate(active):
+                    for p in ids:
+                        self.block(body, side, chapter[SIDES[side]], p, "captions", chapter=number)
                 continue
             if not all(active):
                 self.counts["one_sided_groups"] += 1
@@ -194,13 +265,26 @@ class Typesetter:
             subheading = any(tag(self.books[side].blocks[chapter[SIDES[side]]][p]) in ("h3", "h4", "h5", "h6")
                              for side, ids in enumerate(active) for p in ids)
             style = "parallel" + (" inset" if inset else "") + (" subheading" if subheading else "")
+            if kind:
+                style += " " + kind
+                self.counts[kind + "_groups"] += 1
             group = add(body, "div", id=f"g-{number}-{index}", cls=style)
             for side, ids in enumerate(active):
                 if ids:
                     key = SIDES[side]
                     part = add(group, "div", cls=key, lang=self.languages[side])
-                    for p in ids:
-                        self.block(part, side, chapter[key], p, f"{key}_paragraphs", chapter=number)
+                    sp = chapter[key]
+                    joined = set(join.get(key, ()))
+                    for j, p in enumerate(ids):
+                        inline = p in joined or (j + 1 < len(ids) and ids[j + 1] in joined)
+                        if p in joined:
+                            if not self.languages[side].startswith(("zh", "ja")):
+                                _append(line, " ")
+                            self.counts["joined_paragraphs"] += 1
+                        elif inline:
+                            line = add(part, "p", cls=_styles(self.books[side].blocks[sp][p]))
+                        self.block(line if inline else part, side, sp, p, f"{key}_paragraphs",
+                                   chapter=number, inline=inline)
 
     def finish(self):
         archived = []

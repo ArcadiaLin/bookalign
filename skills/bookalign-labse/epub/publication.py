@@ -127,7 +127,7 @@ def _supplement(ts, spec, number, index):
     add(header, "p", caption, cls="eyebrow", lang=ts.languages[1])
     if (visible and len(plain(book.blocks[sp][visible[0]])) <= 36
             and (role == "appendix" or spec.get("original_heading"))):
-        ts.block(header, side, sp, visible.pop(0), "supplement_blocks", heading=True)
+        ts.block(header, side, sp, visible.pop(0), "supplement_blocks", heading=True, chapter=filename)
     else:
         add(header, "h1", spec["title"])
     if role == "notes":
@@ -135,7 +135,10 @@ def _supplement(ts, spec, number, index):
         for title, href, count in index:
             add(add(links, "li"), "a", f"{title}　·　{count}", href=href, lang=ts.languages[1])
     for p in visible:
-        ts.block(body, side, sp, p, "supplement_blocks")
+        ts.block(body, side, sp, p, "supplement_blocks", chapter=filename)
+    if any(entry[0] == filename for entry in ts.locations.values()):
+        add(body, "h2", ts.ui("注释"))
+        ts.footnotes(filename, body)
     for image in images:
         if image not in ts.images:
             ts.picture(body, side, sp, image, inline=False)

@@ -43,12 +43,17 @@ svg { display:block; height:20px; width:20px; stroke:currentColor; fill:none; st
 .titlepage .eyebrow { color:var(--gold); font-size:.76em; margin-bottom:2.4em; }
 .titlepage .eyebrow:before,.titlepage .eyebrow:after { content:""; display:inline-block; width:2em; height:1px; background:var(--rule); vertical-align:middle; margin:0 .95em; }
 .titlepage h1 { font-size:clamp(52px,5.3vw,86px); line-height:1.3; letter-spacing:.15em; padding-left:.15em; }
+.titlepage h1:lang(es) { font-weight:normal; font-size:clamp(34px,5.2vw,74px); letter-spacing:.015em; }
+.titlepage:has(h1:lang(es)) .translated-title { font-size:1.25em; }
 .translated-title { color:var(--muted); letter-spacing:.35em; padding-left:.35em; margin-top:.5em; font-size:.9em; }
 .credits { margin:1.75em auto 2em; font-size:.9em; }
 .credits:before { margin:0 auto 1.65em; }
 .credits p { display:flex; align-items:baseline; gap:1em; }
 .credits span { text-align:right; flex:1.35; letter-spacing:.06em; }
 .credits small { color:var(--muted); flex:1; padding:0; text-align:left; font-size:.78em; }
+#title:has(h1:lang(es)) .credits p { justify-content:center; }
+#title:has(h1:lang(es)) .credits span, #title:has(h1:lang(es)) .credits small { flex:initial; }
+#title:has(h1:lang(es)) .credits span { letter-spacing:0; text-align:center; }
 .titlepage .entry { display:inline-block; padding:.45em 1.4em; background:var(--ink); color:var(--paper); border:1px solid var(--ink); font-size:.82em; }
 .entry:hover { background:var(--gold); border-color:var(--gold); text-decoration:none; }
 .imprint { color:var(--muted); font-size:.75em; margin-left:1.7em; }
@@ -60,6 +65,9 @@ main > section header { margin:4em auto 3.75em; }
 .marker { padding:.12em .22em; font:600 .64em/1.1 STSong,serif; }
 .marker:hover,.marker:focus-visible { background:var(--rule); text-decoration:none; }
 .parallel .target { border-color:var(--rule); }
+.editorial-note { color:var(--muted); border-color:var(--rule); }
+#slot .supplement p, #slot aside { scroll-margin-top:65px; }
+#slot .supplement p:target { border-left:2px solid var(--gold); padding-left:1em; }
 .chapter footer { padding-top:1.5em; }
 footer a { white-space:nowrap; }
 [data-layout=source] .parallel .target,[data-layout=target] .parallel .source,[data-no-ruby] rt { display:none; }
@@ -71,6 +79,9 @@ footer a { white-space:nowrap; }
   [data-layout=parallel] .parallel { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:0 3.8em; margin-bottom:1.8em; position:relative; }
   [data-layout=parallel] .parallel:after { content:""; position:absolute; top:.35em; bottom:.55em; left:50%; width:1px; background:var(--rule); }
   [data-layout=parallel] .parallel .target { grid-column:2; padding:0; margin:0; border:0; font-size:1em; line-height:2; }
+  [data-layout=parallel] .editorial-note { max-width:46em; }
+  [data-layout=parallel] .editorial-note + .parallel:has(> :only-child) { display:block; max-width:36em; margin:0 auto 2.5em; }
+  [data-layout=parallel] .editorial-note + .parallel:has(> :only-child):after { display:none; }
   [data-layout=parallel] .source > .spaced:first-child { margin-top:0; }
 }
 .enhanced #library,.enhanced body > #preferences { display:none; }
@@ -100,6 +111,9 @@ dialog .top { position:sticky; top:0; display:flex; align-items:center; justify-
   .landing { flex-direction:column; padding:clamp(24px,5vh,42px) 0 48px; gap:32px; }
   #cover { width:min(65vw,34vh,265px); }
   #title { min-width:0; max-width:100%; font-size:min(1em,5.5vw); }
+  #title:has(h1:lang(es)) { padding:0 1.2em; }
+  #title:has(h1:lang(es)) .eyebrow { letter-spacing:.15em; }
+  #title:has(h1:lang(es)) .credits { margin-top:2em; }
   #cover + #title .eyebrow,#cover + #title h1,#cover + #title .translated-title,#cover + #title .credits:before { display:none; }
   .titlepage .credits { margin:0 auto 1.25em; line-height:2; }
   .toolbar { height:52px; padding:0 10px 0 16px; }
@@ -160,6 +174,7 @@ __BOOK__
   const modes = [...document.querySelectorAll('[data-mode]')]
   const targets = [...document.querySelectorAll('main > .chapter > .parallel,main > .supplement > p')]
   const title = byId('chapter').textContent
+  if (!document.querySelector('ruby')) byId('ruby').closest('label').hidden = true
   let config = {}, origin, sheet, anchor, pending = false
   try { config = JSON.parse(localStorage.getItem(key) || '{}') || {} } catch {}
   function store() {
@@ -251,9 +266,13 @@ __BOOK__
     if (!link || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return
     const target = byId(link.hash.slice(1))
     if (!target) return
-    if (target.matches('aside')) {
+    if (modal.open && slot.contains(target) && target.closest('.supplement')) {
       event.preventDefault()
-      const chapter = link.closest('.chapter')?.dataset.title || ''
+      target.scrollIntoView({block:'center'})
+      target.focus({preventScroll:true})
+    } else if (target.matches('aside')) {
+      event.preventDefault()
+      const chapter = link.closest('.chapter,.supplement')?.dataset.title || ''
       const kind = link.closest('.source') ? '原书注解' : '译本注释'
       show(target, chapter + '　·　' + kind, link)
     } else if (library.contains(target)) {
@@ -274,10 +293,23 @@ __BOOK__
     if (!pending) { pending = true; requestAnimationFrame(progress) }
   }, {passive:true})
   addEventListener('resize', progress)
+  addEventListener('hashchange', progress)
+  addEventListener('pageshow', progress)
   preferences({})
-  progress()
   const target = byId(location.hash.slice(1))
-  if (target && library.contains(target)) show(target, target.dataset.title || target.querySelector('a')?.textContent || '', null)
+  if (target && library.contains(target)) {
+    const page = target.closest('.supplement') || target
+    show(page, page.dataset.title || page.querySelector('a')?.textContent || '', null)
+    if (page !== target) target.scrollIntoView({block:'start'})
+  } else if (target?.closest('main')) {
+    const group = target.matches('.editorial-note') ? target.nextElementSibling : target.closest('.parallel')
+    const single = group?.querySelector(':scope > :only-child')
+    if (!target.getClientRects().length || (single && !single.getClientRects().length)) {
+      preferences({layout:'parallel'})
+    }
+    target.scrollIntoView({block:'start'})
+  }
+  progress()
 })()
 </script>
 </body>

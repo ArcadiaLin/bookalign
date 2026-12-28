@@ -13,6 +13,9 @@ body {
 }
 :lang(zh-Hant), :lang(zh-TW) { font-family: "Songti TC", "Noto Serif CJK TC", "Source Han Serif TC", PMingLiU, STSong, SimSun, serif; }
 :lang(ja) { font-family: "Yu Mincho", YuMincho, "Hiragino Mincho ProN", "Noto Serif CJK JP", serif; }
+:lang(es) { font-family: Georgia, "Palatino Linotype", "Times New Roman", serif; }
+.parallel div:lang(es), .supplement p:lang(es) { line-height: 1.65; text-align: left; hyphens: auto; }
+.titlepage h1:lang(es) { letter-spacing: .02em; padding-left: 0; }
 h1, h2, p, ol, li, div { padding: 0; margin: 0; }
 h1, h2 { font-weight: 500; line-height: 1.55; text-align: center; }
 h1 { font-size: 1.65em; letter-spacing: .22em; padding-left: .22em; }
@@ -27,6 +30,8 @@ nav h1 { margin-bottom: 1.6em; }
 .eyebrow { text-indent: 0; font-size: .78em; color: #966637; text-align: center; letter-spacing: .36em; padding-left: .36em; margin-bottom: 1.2em; }
 .cover { padding: 0; margin: 0; max-width: none; text-align: center; }
 .cover img, .plate { display: block; margin: 0 auto; max-width: 100%; max-height: 96vh; }
+.illustration { margin: 2em auto; max-width: 30em; page-break-inside: avoid; }
+.illustration figcaption { margin: .85em auto; text-align: center; font-size: .88em; line-height: 1.65; }
 .cover img { height: auto; max-height: 100vh; }
 .titlepage { margin: 11% auto 0; text-align: center; }
 .titlepage .eyebrow { margin: 0 auto 3.5em; }
@@ -56,6 +61,14 @@ ol { list-style: none; }
 .inset p, .inset .source p { text-indent: 0; }
 .parallel.subheading { text-align: center; margin-top: 2em; page-break-after: avoid; }
 .parallel.subheading p, .parallel.subheading .source p { text-indent: 0; font-weight: 600; letter-spacing: .1em; }
+.parallel.title { page-break-after: avoid; }
+.parallel.title p, .parallel.title .source p { font-size: .95em; text-indent: 0; text-align: center; }
+.parallel.title .source p:lang(es) { display: inline; font-style: italic; }
+.parallel.title .source p:lang(es) + p:before { content: " "; }
+.parallel.title .source:lang(es) { text-align: center; hyphens: none; }
+.parallel.verse { text-align: left; }
+.parallel.verse p, .parallel.verse .source p { padding-left: 1.6em; text-indent: -1em; }
+.editorial-note { margin: 1em auto; padding: .8em 1em; border-top: 1px solid #baa17b; font-size: .83em; line-height: 1.75; page-break-after: avoid; }
 .cursive { font-family: "Kaiti TC", KaiTi, STKaiti, serif; }
 .signature { margin: .55em 0; text-align: right; }
 .pause { letter-spacing: .15em; text-align: center; }

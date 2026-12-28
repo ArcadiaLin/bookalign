@@ -40,8 +40,12 @@ def audit_epub(path: str | Path) -> dict:
                 ids.setdefault(value, 1)
             targets[name] = ids
             base = root.xpath('string(//*[local-name()="base"]/@href)')
-            for node in root.xpath('//*[local-name()="a" or local-name()="area"][@href]'):
-                href = node.get("href").strip()
+            for node in root.xpath('//*[local-name()="a" or local-name()="area"][@href]'
+                                   ' | //*[local-name()="img"][@src] | //*[local-name()="image"]'):
+                tag = etree.QName(node).localname
+                image = tag in ("img", "image")
+                href = (node.get("src") if tag == "img" else
+                        node.get("href", node.get("{http://www.w3.org/1999/xlink}href", ""))).strip()
                 try:
                     uri = urlsplit(urljoin(urljoin("/" + name, node.base or base), href))
                 except ValueError:
@@ -49,7 +53,12 @@ def audit_epub(path: str | Path) -> dict:
                     continue
                 if uri.scheme or uri.netloc:
                     continue
-                links.append((name, href, unquote(uri.path).lstrip("/"), unquote(uri.fragment)))
+                dest = unquote(uri.path).lstrip("/")
+                if image:
+                    if not href or dest not in names:
+                        problems.append({"kind": "missing_image", "document": name, "href": href})
+                else:
+                    links.append((name, href, dest, unquote(uri.fragment)))
 
     for name, href, dest, anchor in links:
         if dest not in names:

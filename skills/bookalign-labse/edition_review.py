@@ -51,13 +51,16 @@ def _gaps(edition, plan):
         def shape(row):
             return [_features(book, sp, ids) for book, sp, ids in zip(edition.books, spines, row)]
 
+        def caption(row):
+            return all((sp, p) in book.captions for book, sp, ids in zip(edition.books, spines, row) for p in ids)
+
         skip = -1
         for i, row in enumerate(rows):
-            if i == skip or all(row) or row in ch["locked"]:
+            if i == skip or all(row) or row in ch["locked"] or caption(row):
                 continue
             stop = i + 1
             if (stop < len(rows) and not all(rows[stop]) and rows[stop] not in ch["locked"]
-                    and bool(row[0]) != bool(rows[stop][0])):
+                    and not caption(rows[stop]) and bool(row[0]) != bool(rows[stop][0])):
                 skip = stop
                 stop += 1
             neighbors = rows[max(0, i - 2):i] + rows[stop:stop + 2]

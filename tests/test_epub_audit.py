@@ -30,6 +30,21 @@ def test_audit_distinguishes_local_ambiguous_and_broken_links(tmp_path):
     }
 
 
+def test_audit_finds_missing_local_images_without_counting_them_as_links(tmp_path):
+    path = tmp_path / "images.epub"
+    with ZipFile(path, "w") as archive:
+        archive.writestr("text/ch.xhtml", """<html xmlns:xlink="http://www.w3.org/1999/xlink"><body>
+            <img src="../images/a%20b.jpg"/><img src="missing.png"/>
+            <img src="https://example.org/cover.jpg"/>
+            <svg><image xlink:href="../lost.jpg"/><image href="../images/a%20b.jpg"/></svg>
+        </body></html>""")
+        archive.writestr("images/a b.jpg", b"")
+    report = audit_epub(path)
+    assert report["local_links"] == 0
+    assert report["counts"] == {"missing_image": 2}
+    assert [issue["href"] for issue in report["issues"]] == ["missing.png", "../lost.jpg"]
+
+
 @pytest.mark.parametrize("mode", ["paragraph", "inline", "simple"])
 def test_leading_middle_and_trailing_additions_appear_once_in_order(mode, tmp_path):
     source = _book("Source", "ja", "甲", "<p>猫。</p><p>犬。</p>")

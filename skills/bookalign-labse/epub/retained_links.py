@@ -49,7 +49,7 @@ def _image_targets(doc: epub.EpubHtml) -> dict[str, tuple[str, str]]:
     }
 
 
-def _append_image(book, item, alt, main, doc_name, used):
+def _copy_image(book, item, doc_name, used):
     if item is None or item.media_type not in _FORMATS:
         return None
     ext, signature = _FORMATS[item.media_type]
@@ -65,10 +65,17 @@ def _append_image(book, item, alt, main, doc_name, used):
             break
         number += 1
     book.add_item(epub.EpubImage(uid=uid, file_name=dest, media_type=item.media_type, content=data))
+    return uid, posixpath.relpath(dest, posixpath.dirname(doc_name))
+
+
+def _append_image(book, item, alt, main, doc_name, used):
+    asset = _copy_image(book, item, doc_name, used)
+    if asset is None:
+        return None
+    uid, src = asset
     ns = etree.QName(main.tag).namespace
     block = etree.SubElement(main, f"{{{ns}}}p")
-    etree.SubElement(block, f"{{{ns}}}img", id=uid, alt=alt, style="max-width:100%;height:auto",
-                     src=posixpath.relpath(dest, posixpath.dirname(doc_name)))
+    etree.SubElement(block, f"{{{ns}}}img", id=uid, alt=alt, style="max-width:100%;height:auto", src=src)
     used.add(uid)
     return uid
 
@@ -85,11 +92,22 @@ def resolve_retained_links(
     by_name = {doc.get_name(): doc for doc in docs.values()}
     anchors = Counter()
     links = []
+    used = set(main.xpath(".//@id"))
+    inline = {}
     for index, block in origins:
         if index not in docs:
             continue
         name = docs[index].get_name()
         anchors.update((name, value) for value in block.xpath("descendant-or-self::*/@id"))
+        for image in block.xpath('descendant-or-self::*[local-name()="img" and @src]'):
+            asset = _local(name, image.get("src"))
+            if not asset or asset[1]:
+                continue
+            path = asset[0]
+            if path not in inline:
+                inline[path] = _copy_image(source_book, target_book.get_item_with_href(path), doc_name, used)
+            if inline[path]:
+                image.set("src", inline[path][1])
         for node in block.xpath('descendant-or-self::*[local-name()="a" and @href]'):
             dest = _local(name, node.get("href"))
             if dest and dest[1] and dest[0] in by_name:
@@ -97,7 +115,6 @@ def resolve_retained_links(
 
     images = {}
     copied = {}
-    used = set(main.xpath(".//@id"))
     for node, path, fragment in links:
         actual = renamed.get(fragment, fragment)
         if anchors[path, actual] == 1:
