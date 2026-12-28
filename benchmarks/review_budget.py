@@ -9,7 +9,7 @@ import json
 from pathlib import Path
 from random import Random
 
-from benchmarks.replay_examples import EXAMPLES, ROOT, cases_from_book
+from benchmarks.replay_examples import EXAMPLES, ROOT, SCENARIOS, cases_from_book
 from bookalign.align.aligner import align_segments
 from bookalign.align.length import CPU_ALIGNERS, LengthAligner
 from bookalign.align.path import Steps, decode
@@ -174,7 +174,7 @@ def main():
     inputs = parser.add_mutually_exclusive_group(required=True)
     inputs.add_argument("--suite", type=Path)
     inputs.add_argument("--example", choices=tuple(EXAMPLES))
-    parser.add_argument("--scenario", choices=("unchanged", "shift", "join"), default="shift")
+    parser.add_argument("--scenario", choices=SCENARIOS, default="shift")
     parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--caps", nargs="+", type=int, help="Absolute request caps instead of caps per 5000 rows")
     parser.add_argument("--cache-dir", type=Path, help="Replay matching decisions only. No network access")

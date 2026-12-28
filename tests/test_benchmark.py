@@ -79,7 +79,7 @@ def test_replay_old_layout_only_uses_recognizable_sibling_triples():
     assert list(old_rows(data, "ja")) == [("あ雨だ", "下雨了。")]
 
 
-@pytest.mark.parametrize("scenario", ["unchanged", "shift", "join"])
+@pytest.mark.parametrize("scenario", ["unchanged", "shift", "join", "mixed"])
 def test_known_disruptions_cover_both_sides(scenario):
     from benchmarks.replay_examples import perturb
 
@@ -89,3 +89,14 @@ def test_known_disruptions_cover_both_sides(scenario):
         assert decode(encode(gold), len(source), len(target)) == gold
         if scenario == "shift":
             assert gold.count((1, 0)) == gold.count((0, 1))
+
+
+def test_mixed_edits_are_reproducible_and_leave_first_and_last_intact():
+    from benchmarks.replay_examples import perturb
+
+    rows = [(f"Source {i}", f"译文{i}") for i in range(512)]
+    source, target, path = perturb(rows, "mixed")
+    assert (source, target, path) == perturb(rows, "mixed")
+    assert path != perturb(rows, "mixed", 2)[2] != perturb(rows, "mixed", document=1)[2]
+    assert path[0] == path[-1] == (1, 1)
+    assert set(path) == {(1, 0), (0, 1), (1, 1), (1, 2), (2, 1)}
