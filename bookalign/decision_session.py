@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from bookalign.decisions import DecisionBackend, Query, validate_answers
@@ -28,8 +29,17 @@ class JevBackend:
     usd_per_million = "0.042"
 
     def _body(self, query: Query) -> bytes:
+        questions = {}
+        for name, question in query.questions.items():
+            if question["type"] == "noul" and "criteria" in question:
+                # System One calls the yes/no explanations "true" and "false".
+                criteria = question["criteria"]
+                question = {**question, "criteria": {
+                    "true": criteria["true_description"], "false": criteria["false_description"],
+                }}
+            questions[name] = question
         return json.dumps(
-            {"model": self.model, "state": query.state, "questions": query.questions},
+            {"model": self.model, "state": query.state, "questions": questions},
             ensure_ascii=False, separators=(",", ":"),
         ).encode("utf-8")
 
@@ -71,11 +81,15 @@ class DecisionSession:
 
     def __init__(
         self, backend: DecisionBackend, cache_dir: Path, *, live: bool = False,
-        max_requests: int = 250, max_input_tokens: int = 200_000, max_usd: str = "0.01",
+        max_requests: int = 250, max_input_tokens: int | None = None, max_usd: str | None = None,
     ):
         self.backend = backend
         self.cache_dir = cache_dir
         self.live = live
+        if max_input_tokens is None:
+            max_input_tokens = getattr(backend, "default_max_input_tokens", 200_000)
+        if max_usd is None:
+            max_usd = getattr(backend, "default_max_usd", "0.01")
         self.max_requests = max_requests
         self.max_input_tokens = max_input_tokens
         self.max_usd = Decimal(max_usd)
@@ -89,6 +103,7 @@ class DecisionSession:
         self.calls = self.questions = self.tokens = self.reserved = self.hits = self.failures = 0
         self.cached_tokens = 0
         self.stopped = False
+        self.http_status = None
 
     def summary(self) -> dict:
         return {
@@ -96,10 +111,13 @@ class DecisionSession:
             "mode": "live" if self.live else "replay",
             "requests": self.calls, "questions": self.questions, "cache_hits": self.hits,
             "failures": self.failures, "input_tokens": self.tokens,
+            **({"http_status": self.http_status} if self.http_status is not None else {}),
             "unconfirmed_reserved_tokens": self.reserved,
             "replayed_input_tokens": self.cached_tokens,
+            "reserve_per_request": self.backend.max_tokens_per_request,
             "usd_per_million": self.backend.usd_per_million,
             "estimated_usd": float(self.tokens * self.rate),
+            "replayed_value_usd": float(self.cached_tokens * self.rate),
             "estimated_usd_with_reservations": float((self.tokens + self.reserved) * self.rate),
             "max_requests": self.max_requests, "max_input_tokens": self.max_input_tokens,
             "max_usd": str(self.max_usd),
@@ -151,8 +169,10 @@ class DecisionSession:
             if raw["model"] != self.backend.model or used > reserve:
                 raise ValueError("Unexpected model or usage")
             answers = validate_answers(query.questions, raw["answers"])
-        except (OSError, HTTPException, RuntimeError, ValueError, KeyError, TypeError, OverflowError):
+        except (OSError, HTTPException, RuntimeError, ValueError, KeyError, TypeError, OverflowError) as error:
             # Do not include provider errors, request contents or credentials in the report.
+            if isinstance(error, HTTPError) and type(error.code) is int:
+                self.http_status = error.code
             self.failures += 1
             self.stopped = True
             return {"status": "review", "reason": "backend_error", "key": key}

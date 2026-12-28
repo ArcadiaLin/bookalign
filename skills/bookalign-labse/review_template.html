@@ -236,16 +236,17 @@ const reasons = {one_sided:"单边段落",low_margin:"路径代价接近",split_
 const waiting = {
   local_only:"本地规则标记", cache_miss:"本地无缓存", budget:"预算已用完",
   possible_mismatch:"模型提示错位", uncertain_audit:"模型无法确定",
+  conflicting_decisions:"筛查和逐段判断不一致",
   uncertain_choice:"选项把握不足", uncertain_window:"窗口边界存疑", no_links:"未找到对应",
   missing_option:"候选不足", incompatible_links:"局部判断冲突", no_alternative:"缺少可选路径",
   backend_error:"模型请求失败", backend_stopped:"远程请求已停止", oversized_window:"窗口过长",
   cache_write_failed:"缓存写入失败",invalid_cache:"缓存无效"
 };
-const language = lang => ({en:"英语",zh:"中文",ja:"日语",fr:"法语",de:"德语",ko:"韩语"}[lang] || lang);
+const language = lang => ({en:"英语",zh:"中文",ja:"日语",fr:"法语",de:"德语",ko:"韩语",mul:"多语言"}[lang] || lang);
 const reason = w => w.reasons.map(k => reasons[k] || k).join(" · ");
 const label = i => String(i+1).padStart(2,"0");
 const done = i => decisions.has(items[i].id);
-const flagged = w => w.status==="flag" || w.status==="suggest";
+const flagged = w => w.status==="flag" || w.status==="suggest" || !!w.alternative_path;
 $("flags").hidden=!items.some(flagged);
 const current = () => items[index];
 let index = 0, filter = "all", selected = "", manual = false, valid = false;
@@ -276,7 +277,7 @@ function sidebar() {
     const w=items[i], b=text("button","");
     b.setAttribute("aria-current",String(i===index));
     const status=done(i)?"✓ 已确认":w.status==="flag"?"疑似错位":w.status==="suggest"?"有建议":
-      w.status==="agree"?"模型同意":w.reasons.includes("spot_check")?"抽检":"待确认";
+      w.alternative_path?"有备选":w.status==="agree"?"模型同意":w.reasons.includes("spot_check")?"抽检":"待确认";
     const desc = text("div","","line");
     desc.append(text("strong",label(i)+"  /  第 "+(w.paragraph+1)+" 段"),text("span",status,done(i)?"ok":"signal"));
     b.append(desc,text("small",(w.source[0]||w.target[0]||"").slice(0,90)));
@@ -366,6 +367,7 @@ function showPath(path, editing=false) {
   select.replaceChildren();
   const options=new Map([[current().candidates[0],"原方案"]]);
   if(current().status==="suggest") options.set(current().suggested_path,"模型建议");
+  if(current().alternative_path) options.set(current().alternative_path,"模型备选（证据不足）");
   current().candidates.slice(1).forEach((p,i)=>{
     if(!options.has(p)) options.set(p,"候选 "+(i+2));
   });
@@ -399,15 +401,17 @@ function openWindow(i) {
   $("place").textContent="窗口 "+label(i)+" / "+items.length+"　·　"+(w.side==="target"?"译文":"原文")+" · 文档 "+(w.spine+1)+" · 第 "+(w.paragraph+1)+" 段起";
   $("place").title="配对区间　--pair-range "+w.pairs.join(" ");
   $("title").textContent=reason(w);
-  const probability = w.agreement_probability!==undefined ?
-    "　模型同意原配对的概率 "+Math.round(100*w.agreement_probability)+"%（未经校准）" :
-    w.valid_probability===undefined ? "" :
-    "　窗口判断 "+Math.round(100*w.valid_probability)+"% · 最低选项 "+Math.round(100*w.weakest_choice)+"%";
+  const evidence = [];
+  if(w.agreement_probability!==undefined) evidence.push("同意原配对 "+Math.round(100*w.agreement_probability)+"%");
+  if(w.valid_probability!==undefined) evidence.push("窗口判断 "+Math.round(100*w.valid_probability)+"%",
+    "最低选项 "+Math.round(100*w.weakest_choice)+"%");
+  const probability = evidence.length ? "　"+evidence.join(" · ")+"（未经校准）" : "";
   $("sub").textContent=(w.reasons.includes("spot_check")?"核对两侧意思是否对应，留意等长错位。":
     "检查相邻行，确认是否存在增译、删节或拆合。")+probability;
   $("status").className=done(i)?"tag ok":"tag";
   $("status").textContent=done(i)?"已确认":w.status==="suggest"?"模型建议改动":
-    w.status==="agree"?"模型同意原方案":(waiting[w.reason]||"待确认");
+    w.status==="agree"?"模型同意原方案":w.followup_reason?"追问未完成 · "+(waiting[w.followup_reason]||"待确认"):
+    w.alternative_path?"有备选 · 证据不足":(waiting[w.reason]||"待确认");
   $("src").replaceChildren("原文 · "+language(data.source_lang),text("span",w.source.length+" 段"));
   $("tgt").replaceChildren("译文 · "+language(data.target_lang),text("span",w.target.length+" 段"));
   showPath(decisions.get(w.id)||w.candidates[0]);

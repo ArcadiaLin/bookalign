@@ -15,7 +15,11 @@ from pathlib import Path
 from align.windows import Window, review_windows
 from alignment_json import load_alignment_snapshot
 from decision_session import DecisionSession, JevBackend
-from decisions import interpret, interpret_audit, make_audit_query, make_query
+from decisions import (
+    group_followups, interpret, interpret_audit, interpret_followup, make_audit_query, make_followup_query,
+    make_query,
+)
+from gemini import GeminiBackend
 from models.types import AlignmentResult
 
 
@@ -145,16 +149,54 @@ def plan_requests(tasks: list[ReviewTask], mode: str, *, backend, audit_batch_si
         yield pending, audit(pending)
 
 
+def _followup_batches(tasks, by_start, backend, limit):
+    """Screen first. Missing or failed audits cannot start a second request."""
+    suspects = [t for t in tasks if by_start[t.start].get("agreement_probability", 1) < 0.5]
+    accepts = getattr(backend, "accepts", None)
+    pending = []
+    for task in sorted(suspects, key=lambda t: by_start[t.start]["agreement_probability"]):
+        query = make_followup_query(task.window, task.source, task.target)
+        style = "text"
+        if accepts and not accepts(query):
+            query = make_query(task.window, task.source, task.target)
+            style = "labels"
+        if pending and (len(pending) == limit or
+                        (accepts and not accepts(group_followups([q for _, q, _ in pending] + [query])))):
+            yield pending
+            pending = []
+        pending.append((task, query, style))
+    if pending:
+        yield pending
+
+
+def _record_followup(info, task, query, style, response, request, prefix, threshold):
+    info["questions"] += len(query.questions)
+    info["followup"] = {"request": request, "options": style, "prefix": prefix,
+                        **{k: response[k] for k in ("key", "origin", "reason") if k in response}}
+    if "answers" not in response:
+        return
+    answers = {name: response["answers"][prefix + name] for name in query.questions}
+    result = interpret_followup(query, answers, task.window, threshold)
+    if result["status"] == "suggest":
+        info.pop("reason", None)
+    elif info["status"] == "flag":
+        result["status"] = "flag"
+    info.update(result)
+
+
 def review(
     alignment: AlignmentResult, *, session: DecisionSession | None = None,
     mode: str = "links", threshold: float = 0.85, stride: int = 32, candidates: int = 5,
-    audit_batch_size: int = 4,
+    audit_batch_size: int = 4, followup_batch_size: int = 1,
     pair_range: tuple[int, int] | list[int] | None = None,
 ) -> dict:
     if not 0.5 < threshold <= 1:
         raise ValueError("threshold must be in (0.5, 1]")
-    if mode not in ("paths", "links", "audit"):
-        raise ValueError("mode must be paths, links or audit")
+    if mode not in ("paths", "links", "audit", "cascade"):
+        raise ValueError("mode must be paths, links, audit or cascade")
+    if type(followup_batch_size) is not int or not 1 <= followup_batch_size <= 4:
+        raise ValueError("Follow-up batch size must be between 1 and 4")
+    primary = "audit" if mode == "cascade" else mode
     tasks = list(prioritize(plan_reviews(alignment, stride=stride, candidates=candidates, pair_range=pair_range)))
     by_start = {}
     for rank, task in enumerate(tasks, 1):
@@ -166,7 +208,7 @@ def review(
     size = getattr(backend, "request_bytes", None)
     planned_bytes = 0 if size else None
     requests = 0
-    for batch, query in plan_requests(tasks, mode, backend=backend, audit_batch_size=audit_batch_size):
+    for batch, query in plan_requests(tasks, primary, backend=backend, audit_batch_size=audit_batch_size):
         requests += 1
         if size:
             planned_bytes += size(query)
@@ -174,23 +216,36 @@ def review(
         for n, task in enumerate(batch, 1):
             info = by_start[task.start]
             del info["reason"]
-            info.update(request=requests, questions=1 if mode == "audit" else len(query.questions))
+            info.update(request=requests, questions=1 if primary == "audit" else len(query.questions))
             if "answers" not in response:
                 info.update(response)
-            elif mode == "audit":
+            elif primary == "audit":
                 name = f"w{n}"
                 info.update(key=response["key"], origin=response["origin"], question=name)
                 info.update(interpret_audit(response["answers"][name]["noul"], threshold))
             else:
                 info.update(response)
                 info.update(interpret(query, response["answers"], task.window, threshold))
+    first_pass = requests
+    if mode == "cascade" and session is not None:
+        for followups in _followup_batches(tasks, by_start, backend, followup_batch_size):
+            grouped = group_followups([q for _, q, _ in followups])
+            requests += 1
+            if size:
+                planned_bytes += size(grouped)
+            response = session.ask(grouped)
+            for index, (task, query, style) in enumerate(followups, 1):
+                prefix = f"w{index}_" if len(followups) > 1 else ""
+                _record_followup(by_start[task.start], task, query, style, response, requests, prefix, threshold)
     items = sorted(by_start.values(), key=lambda item: item["pairs"][0])
     return {
         "version": 1, "pair_count": len(alignment.pairs), "score_kind": alignment.score_kind,
         "locked_pairs": sum(p.locked for p in alignment.pairs),
         **({"pair_range": list(pair_range)} if pair_range is not None else {}),
         "planned_requests": requests, "planned_request_bytes": planned_bytes,
-        **({"audit_batch_size": audit_batch_size} if mode == "audit" else {}),
+        **({"audit_batch_size": audit_batch_size} if primary == "audit" else {}),
+        **({"planned_followups": requests - first_pass, "followup_batch_size": followup_batch_size,
+            "followup_windows": sum("followup" in item for item in items)} if mode == "cascade" else {}),
         "planned_questions": sum(t["questions"] for t in items),
         "stride": stride, "candidates": candidates, "mode": mode, "threshold": threshold,
         "usage": session.summary() if session else {"mode": "off", "requests": 0, "estimated_usd": 0.0},
@@ -227,26 +282,42 @@ def main() -> None:
     parser.add_argument("--candidates", type=int, default=5)
     parser.add_argument("--pair-range", type=int, nargs=2, metavar=("START", "STOP"),
                         help="Inspect only this zero-based half-open range of up to 32 pairs within a slice")
-    parser.add_argument("--mode", choices=("links", "paths", "audit"), default="links",
-                        help="Audit checks the current pairing without suggesting replacements")
+    parser.add_argument("--mode", choices=("links", "paths", "audit", "cascade"), default="links",
+                        help="Audit only screens. Cascade follows likely mismatches with detailed choices")
     parser.add_argument("--audit-batch-size", type=int, help="Audit windows per request, 1–8 (default 4)")
+    parser.add_argument("--followup-batch-size", type=int, help="Cascade follow-ups per request, 1–4 (default 1)")
     parser.add_argument("--threshold", type=float, default=0.85, help="Advisory only. Never applies changes")
-    parser.add_argument("--dm", choices=("off", "replay", "jev"), default="off",
-                        help="Only jev uploads the selected windows to TypeSafe and may incur charges")
+    parser.add_argument("--dm", choices=("off", "replay", "jev", "gemini-replay", "gemini"), default="off",
+                        help="Only jev and gemini send selected passages to a provider and may incur charges. "
+                             "Use replay for Jev or gemini-replay for Gemini to read the local cache only.")
+    parser.add_argument("--env-file", type=Path, help="Explicit Gemini settings file, only with --dm gemini")
     parser.add_argument("--cache-dir", type=Path, help="Default: decision-cache beside the report")
     parser.add_argument("--max-requests", type=int, default=250)
-    parser.add_argument("--max-input-tokens", type=int, default=200_000)
-    parser.add_argument("--max-usd", default="0.01")
+    parser.add_argument("--max-input-tokens", type=int, help="Default 200000 (Jev) or 300000 (Gemini)")
+    parser.add_argument("--max-usd", help="Default 0.01 (Jev) or 0.03 (Gemini)")
     args = parser.parse_args()
-    if args.audit_batch_size is not None and args.mode != "audit":
-        parser.error("--audit-batch-size requires --mode audit")
+    if args.audit_batch_size is not None and args.mode not in ("audit", "cascade"):
+        parser.error("--audit-batch-size requires --mode audit or cascade")
+    if args.followup_batch_size is not None and args.mode != "cascade":
+        parser.error("--followup-batch-size requires --mode cascade")
     if args.dm == "jev" and not os.environ.get("TYPESAFE_API_KEY"):
         parser.error("Live Jev requires TYPESAFE_API_KEY")
+    if args.env_file:
+        if args.dm != "gemini":
+            parser.error("--env-file requires --dm gemini")
+        if any(p and p.resolve() == args.env_file.resolve() for p in (args.alignment, args.output, args.html)):
+            parser.error("Keep the settings file separate from the input and review artifacts")
     session = None
     try:
         if args.dm != "off":
+            if args.dm == "gemini":
+                backend = GeminiBackend.from_environment(args.env_file)
+            elif args.dm == "gemini-replay":
+                backend = GeminiBackend()
+            else:
+                backend = JevBackend()
             session = DecisionSession(
-                JevBackend(), args.cache_dir or args.output.parent / "decision-cache", live=args.dm == "jev",
+                backend, args.cache_dir or args.output.parent / "decision-cache", live=args.dm in ("jev", "gemini"),
                 max_requests=args.max_requests, max_input_tokens=args.max_input_tokens, max_usd=args.max_usd,
             )
         _, result = write_review_artifacts(
@@ -254,12 +325,14 @@ def main() -> None:
             threshold=args.threshold, stride=args.stride, candidates=args.candidates,
             pair_range=args.pair_range,
             audit_batch_size=4 if args.audit_batch_size is None else args.audit_batch_size,
+            followup_batch_size=1 if args.followup_batch_size is None else args.followup_batch_size,
         )
     except (ValueError, InvalidOperation, OSError) as error:
         parser.error(str(error))
     print(json.dumps({key: result[key] for key in (
-        "counts", "planned_requests", "planned_questions", "planned_request_bytes", "usage",
-    )}))
+        "counts", "planned_requests", "planned_followups", "followup_windows",
+        "planned_questions", "planned_request_bytes", "usage",
+    ) if key in result}))
 
 
 if __name__ == "__main__":

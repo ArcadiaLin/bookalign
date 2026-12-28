@@ -16,6 +16,7 @@ from bookalign.align.path import Steps, decode
 from bookalign.benchmark import Case, correspondences, differences, load_suite, measure, reference_links, summarize
 from bookalign.decision_session import DecisionSession, JevBackend
 from bookalign.decisions import interpret, interpret_audit
+from bookalign.gemini import GeminiBackend
 from bookalign.models.types import Segment
 from bookalign.review import ReviewTask, plan_requests, plan_reviews, prioritize
 
@@ -86,6 +87,7 @@ def curve(
     cases: list[Case], *, mode: str = "links", stride: int = 32, caps: list[int] | None = None,
     cache_dir: Path | None = None, threshold: float = 0.85, shuffle_seed: int | None = None,
     max_bytes: int | None = None, engine: str = "length-rules", audit_batch_size: int = 4,
+    backend_name: str = "jev",
 ) -> dict:
     if not cases or mode not in ("links", "paths", "audit") or not 0.5 < threshold <= 1:
         raise ValueError("Expected cases, a valid mode and a threshold in (0.5, 1]")
@@ -93,7 +95,9 @@ def curve(
     if shuffle_seed is not None:
         Random(shuffle_seed).shuffle(tasks)
     n = sum(len(c.source) for c in cases)
-    backend = JevBackend()
+    if backend_name not in ("jev", "gemini"):
+        raise ValueError("Choose jev or gemini for offline replay")
+    backend = GeminiBackend() if backend_name == "gemini" else JevBackend()
     replay = DecisionSession(backend, cache_dir) if cache_dir is not None else None
     edits = defaultdict(list)
     budget = [(cap, None) for cap in sorted(set(caps))] if caps is not None else [
@@ -161,6 +165,7 @@ def curve(
         })
     return {
         "evaluation": "cache_replay" if replay else ("audit_coverage" if mode == "audit" else "oracle_reachable"),
+        "provider": backend.provider, "model": backend.model,
         **({"audit_batch_size": audit_batch_size} if mode == "audit" else {}),
         "original_source_errors": sum(len(ch.errors) for ch in chapters.values()),
         "mode": mode, "engine": engine, "stride": stride, "shuffle_seed": shuffle_seed, "max_bytes": max_bytes,
@@ -178,6 +183,7 @@ def main():
     parser.add_argument("--offset", type=int, default=0)
     parser.add_argument("--caps", nargs="+", type=int, help="Absolute request caps instead of caps per 5000 rows")
     parser.add_argument("--cache-dir", type=Path, help="Replay matching decisions only. No network access")
+    parser.add_argument("--backend", choices=("jev", "gemini"), default="jev", help="Offline request format and cache")
     parser.add_argument("--threshold", type=float, default=0.85)
     parser.add_argument("--stride", type=int, default=32)
     parser.add_argument("--max-bytes", type=int, help="Also cap total serialized request bytes, not tokens")
@@ -195,7 +201,7 @@ def main():
     cases = load_suite(path) if args.suite else cases_from_book(path, args.example, args.scenario, args.offset)
     result = curve(cases, mode=args.mode, stride=args.stride, caps=args.caps, cache_dir=args.cache_dir,
                    threshold=args.threshold, shuffle_seed=args.shuffle_seed, max_bytes=args.max_bytes,
-                   engine=args.engine, audit_batch_size=args.audit_batch_size or 4)
+                   engine=args.engine, audit_batch_size=args.audit_batch_size or 4, backend_name=args.backend)
     if args.example:
         result.update(example=args.example, scenario=args.scenario, offset=args.offset)
     if args.output:

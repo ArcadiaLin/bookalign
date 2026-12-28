@@ -31,6 +31,7 @@ SHARED = (
     "epub/tag_filters.py",
     "alignment_json.py",
     "extraction_json.py",
+    "gemini.py",
     "models/__init__.py",
     "models/types.py",
     "plan.py",
