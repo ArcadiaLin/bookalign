@@ -452,3 +452,34 @@ def test_mixed_input_coalesces_sentences_and_respects_job_breaks():
     book.pairs[2].job_id = "paragraph"
     assert [c["rows"] for c in proofread(book)["chapters"]] == [1, 1]
     assert [c["rows"] for c in proofread(book, level="unit")["chapters"]] == [2, 1]
+
+
+def test_follow_drift_shares_batches_with_full_pass_and_stops_at_an_unanswered_edge(tmp_path):
+    book = shifted(16)
+    initial = proofread(book, scope="rows", follow_drift=True)
+    assert initial["focus"] and initial["coverage"]["not_selected_pairs"] == 8
+    assert initial["planned_requests"] == 1 and initial["coverage"]["expanded_batches"] == 0
+    limited = proofread(book, scope="rows", follow_drift=True, session=session(tmp_path, max_requests=1))
+    assert limited["coverage"]["screened_pairs"] == limited["coverage"]["unchecked_pairs"] == 8
+    assert limited["coverage"]["unanswered_followups"] == 1
+    assert limited["requests"][1]["expanded"] and limited["requests"][1]["reason"] == "budget"
+    assert limited["windows"][0]["reason"] == "incomplete_context"
+    restored = proofread(book, scope="rows", follow_drift=True, session=session(tmp_path))
+    assert restored["usage"]["cache_hits"] == 1 and restored["coverage"]["expanded_pairs"] == 8
+    assert restored["chapters"][0]["expanded"] == [[8, 16]] and not restored["chapters"][0]["unselected"]
+    assert restored["windows"][0]["status"] == "suggest"
+    full = proofread(book, scope="rows", session=session(tmp_path, max_requests=0))
+    assert not full["usage"]["requests"] and full["windows"] == restored["windows"]
+    assert full["usage"]["cache_hits"] == restored["planned_requests"]
+
+
+def test_follow_drift_never_recurses_or_crosses_a_lock(tmp_path):
+    book = shifted(33)
+    book.pairs[-1].locked = True
+    report = proofread(book, scope="rows", follow_drift=True, session=session(tmp_path))
+    assert report["chapters"][0]["expanded"] == [[0, 8], [16, 24]]
+    assert report["coverage"]["locked_pairs"] == 1 and report["coverage"]["expanded_batches"] == 2
+    assert report["coverage"]["screened_pairs"] == 24
+    assert report["chapters"][0]["unselected"] == [[24, 32]]
+    assert report["windows"][0]["reason"] == "incomplete_context" and not report["windows"][0]["trace"]
+    assert not any(r["stage"] == "links" for r in report["requests"])

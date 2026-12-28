@@ -233,7 +233,38 @@ def _window(alignment, block, rows, checks, requests, lookahead, threshold, chap
     return window
 
 
-def _plan_rows(alignment, block, entry, focus):
+def _batch_ranges(block, requests, size):
+    """Use exactly the full-pass batch boundaries, including the provider size limit."""
+    start = 0
+    for rows, _ in requests.batches(block.rows, size, lambda part: row_query(block, part)):
+        yield start, start + len(rows)
+        start += len(rows)
+
+
+def _seed_batches(intervals, batches):
+    """Keep each risk area and one sample midpoint per quiet interval."""
+    selected = {}
+    for start, stop, reasons in intervals:
+        if reasons == ("spot_check",):
+            selected[(start + stop - 1) // 2] = reasons
+        else:
+            for i in range(start, stop):
+                selected[i] = reasons
+    for a, b in batches:
+        reasons = {reason for i in range(a, b) for reason in selected.get(i, ())}
+        if reasons:
+            yield a, b, sorted(reasons)
+
+
+def _selection(block, entry, runs):
+    entry["planned_pairs"] = sum(block.rows[b - 1].stop - block.rows[a].start for a, b in runs)
+    gaps = zip([0, *(b for _, b in runs)], [*(a for a, _ in runs), len(block.rows)])
+    entry["unselected"] = [
+        [block.rows[a].start, block.rows[b - 1].stop] for a, b in gaps if a < b
+    ]
+
+
+def _plan_rows(alignment, block, entry, focus, batches):
     """Use the same local selection as review, projected onto the chosen grain."""
     first, last = block.bounds
     pairs = alignment.pairs[first:last]
@@ -249,44 +280,71 @@ def _plan_rows(alignment, block, entry, focus):
     margins = None
     if alignment.score_kind == "path_margin":
         margins = tuple(min(p.score for p in alignment.pairs[r.start:r.stop]) for r in block.rows)
+    intervals = review_intervals(steps, margins)
+    if batches is not None:
+        intervals = _seed_batches(intervals, batches)
     runs = []
     entry["focus"] = []
-    for start, stop, reasons in review_intervals(steps, margins):
+    for start, stop, reasons in intervals:
         bounds = [block.rows[start].start, block.rows[stop - 1].stop]
         entry["focus"].append({"pairs": bounds, "reasons": list(reasons)})
-        if runs and start == runs[-1][1]:
+        if batches is None and runs and start == runs[-1][1]:
             runs[-1] = (runs[-1][0], stop)
         else:
             runs.append((start, stop))
-    entry["planned_pairs"] = sum(block.rows[b - 1].stop - block.rows[a].start for a, b in runs)
-    gaps = zip([0, *(b for _, b in runs)], [*(a for a, _ in runs), len(block.rows)])
-    entry["unselected"] = [
-        [block.rows[a].start, block.rows[b - 1].stop] for a, b in gaps if a < b
-    ]
+    _selection(block, entry, runs)
     return runs
 
 
-def _screen(alignment, block, entry, requests, batch_size, lookahead, threshold, runs):
+def _follow_edges(checks, threshold, batches):
+    """Expand once at each exposed edge. Do not leap over a failed request."""
+    edges = set()
+    for start, stop in _regions(checks, threshold):
+        if any(c["agreement_probability"] < 0.5 for c in checks[start:stop]):
+            for i in (start - 1, stop):
+                if 0 <= i < len(checks) and checks[i].get("reason") == "not_selected":
+                    edges.add(i)
+    return [(a, b) for a, b in batches if a in edges or b - 1 in edges]
+
+
+def _screen(alignment, block, entry, requests, batch_size, lookahead, threshold, runs, batches):
     checks = [{"pairs": [r.start, r.stop], "reason": "not_selected"} for r in block.rows]
     windows = []
 
     def make(rows):
         return row_query(block, rows)
 
-    for begin, end in runs:
-        index = begin
-        for rows, query in requests.batches(block.rows[begin:end], batch_size, make):
-            req, answers = requests.ask(query, [[rows[0].start, rows[-1].stop]])
-            if req.get("reason") == "oversized_window":
-                entry.setdefault("oversized_ranges", []).append([rows[0].start, rows[-1].stop])
-            for pos, row in enumerate(rows, 1):
-                check = {"pairs": [row.start, row.stop], "request": req["number"]}
-                if answers:
-                    check["agreement_probability"] = answers[f"r{pos}"]["noul"]
-                else:
-                    check["reason"] = req["reason"]
-                checks[index] = check
-                index += 1
+    def check(index, rows, query, *, extra=False):
+        bounds = [rows[0].start, rows[-1].stop]
+        req, answers = requests.ask(query, [bounds])
+        if extra:
+            req["expanded"] = True
+            entry.setdefault("expanded", []).append(bounds)
+        if req.get("reason") == "oversized_window":
+            entry.setdefault("oversized_ranges", []).append(bounds)
+        for pos, row in enumerate(rows, 1):
+            result = {"pairs": [row.start, row.stop], "request": req["number"]}
+            if answers:
+                result["agreement_probability"] = answers[f"r{pos}"]["noul"]
+            else:
+                result["reason"] = req["reason"]
+            checks[index + pos - 1] = result
+
+    if batches is None:
+        for begin, end in runs:
+            for rows, query in requests.batches(block.rows[begin:end], batch_size, make):
+                check(begin, rows, query)
+                begin += len(rows)
+    else:
+        for begin, end in runs:
+            rows = block.rows[begin:end]
+            check(begin, rows, make(rows))
+        more = _follow_edges(checks, threshold, batches)
+        for begin, end in more:
+            rows = block.rows[begin:end]
+            check(begin, rows, make(rows), extra=True)
+        if more:
+            _selection(block, entry, sorted(runs + more))
     entry["checks"] = checks
     for start, stop in _regions(checks, threshold):
         bounded = ((start == 0 or "agreement_probability" in checks[start - 1])
@@ -344,7 +402,9 @@ def _coverage(alignment, start, stop, chapters, skipped, log):
         "unchecked_pairs": stop - start - scanned - locked,
         "first_unchecked_pair": min(pending, default=None),
         "unanswered_by_reason": dict(Counter(r["reason"] for r in missed)),
-        "unanswered_followups": sum(r["stage"] in ("neighbors", "links") for r in missed),
+        "unanswered_followups": sum(r["stage"] in ("neighbors", "links") or "expanded" in r for r in missed),
+        "expanded_batches": sum("expanded" in r for r in log),
+        "expanded_pairs": sum(b - a for c in chapters for a, b in c.get("expanded", [])),
         "not_selected_pairs": sum(c["pairs"][1] - c["pairs"][0] - c["planned_pairs"] for c in chapters),
         "oversized_ranges": sum(len(c.get("oversized_ranges", [])) for c in chapters),
         "mostly_gap_blocks": sum(c["mostly_gaps"] for c in chapters),
@@ -361,7 +421,7 @@ def _coverage(alignment, start, stop, chapters, skipped, log):
 def proofread(
     alignment: AlignmentResult, *, session: DecisionSession | None = None,
     scope: str = "full", level: str = "paragraph", focus: bool = False,
-    batch_size: int = 8, lookahead: int = 4,
+    batch_size: int = 8, lookahead: int = 4, follow_drift: bool = False,
     books: tuple[Path, Path] | list[Path] | None = None,
     threshold: float = 0.85, pair_range: tuple[int, int] | list[int] | None = None,
 ) -> dict:
@@ -393,17 +453,22 @@ def proofread(
          "source_units": len(b.left), "target_units": len(b.right), "rows": len(b.rows)}
         for n, b in enumerate(blocks)
     ]
-    runs = [_plan_rows(alignment, b, c, focus) for b, c in zip(blocks, chapters, strict=True)]
     requests = _Requests(session)
+    focus = focus or follow_drift
+    plans = []
+    for block, entry in zip(blocks, chapters, strict=True):
+        batches = list(_batch_ranges(block, requests, batch_size)) if follow_drift else None
+        plans.append((_plan_rows(alignment, block, entry, focus, batches), batches))
     _chapter_pass(blocks, chapters, requests, scope, threshold)
     windows = []
     if scope != "chapters":
-        for block, entry, selected in zip(blocks, chapters, runs, strict=True):
+        for block, entry, (selected, batches) in zip(blocks, chapters, plans, strict=True):
             if entry["status"] in ("one_sided", "hold"):
                 continue
             if entry["status"] == "pending" and session is not None:
                 continue
-            windows.extend(_screen(alignment, block, entry, requests, batch_size, lookahead, threshold, selected))
+            windows.extend(_screen(alignment, block, entry, requests, batch_size, lookahead, threshold,
+                                   selected, batches))
     for rank, window in enumerate(sorted(windows, key=lambda w: w["minimum_row_probability"]), 1):
         window["rank"] = rank
     coverage = _coverage(alignment, start, stop, chapters, skipped, requests.log)
@@ -415,7 +480,7 @@ def proofread(
         "version": 1, "mode": "proofread", "pair_count": count, "score_kind": alignment.score_kind,
         "scope": scope, "level": level, "focus": focus, "selection": [start, stop], "batch_size": batch_size,
         "lookahead": lookahead, "threshold": threshold, "locked_pairs": sum(p.locked for p in alignment.pairs),
-        "coverage": coverage, "inventory": inventory,
+        "coverage": coverage, "inventory": inventory, "follow_drift": follow_drift,
         "chapters": chapters, "skipped": skipped, "requests": requests.log,
         "chapter_counts": dict(Counter(c["status"] for c in chapters)),
         "planned_requests": len(requests.log),
@@ -440,6 +505,8 @@ def main() -> None:
                         help="Combine sentence pairs at paragraph boundaries or use the original segments")
     parser.add_argument("--focus", action="store_true",
                         help="Only screen local risk areas and sparse samples. Skipped pairs remain unchecked.")
+    parser.add_argument("--follow-drift", action="store_true",
+                        help="Sample full-pass batches, then check at most one adjacent batch per exposed mismatch edge")
     parser.add_argument("--pair-range", type=int, nargs=2, metavar=("START", "STOP"),
                         help="Restrict both sides to these original pairs, zero-based and stop exclusive")
     parser.add_argument("--batch-size", type=int, default=8, help="Row questions per request, 1–24")
@@ -451,7 +518,7 @@ def main() -> None:
         _, report = write_review_artifacts(
             args.alignment, args.output, args.html, evaluator=proofread, session=decision_session(parser, args),
             scope=args.scope, level=args.level, focus=args.focus, pair_range=args.pair_range, books=args.books,
-            batch_size=args.batch_size, lookahead=args.lookahead, threshold=args.threshold,
+            batch_size=args.batch_size, lookahead=args.lookahead, threshold=args.threshold, follow_drift=args.follow_drift,
         )
     except (ValueError, InvalidOperation, OSError) as error:
         parser.error(str(error))

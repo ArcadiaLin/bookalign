@@ -26,12 +26,14 @@ def inspect_queue(source: Path, report_path: Path, *, window_id: str | None = No
     extras = {}
     if proof:
         extras = {key: report[key] for key in ("selection", "chapter_counts", "coverage", "level", "scope", "focus")}
+        extras["follow_drift"] = report.get("follow_drift", False)
     if chapters_only:
         if not proof or window_id or flags_only or below_agreement is not None:
             raise ValueError("Use --chapters-only alone with a proofread report")
         blocks = report["chapters"]
         return {"total": len(blocks), **extras, "chapters": [
-            {k: v for k, v in b.items() if k not in ("checks", "focus", "unselected")}
+            {k: v for k, v in b.items() if k not in ("checks", "focus", "unselected", "expanded")}
+            | {"expanded_batches": len(b.get("expanded", []))}
             for b in blocks[offset:offset + limit]
         ]}
     items = sorted(report["windows"], key=lambda w: w["rank"])

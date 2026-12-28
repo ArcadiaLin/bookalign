@@ -439,6 +439,8 @@ function showCoverage() {
     "本轮仅检查已有配对，未与两本原始 EPUB 核对正文清单。","muted"));
   if(c.first_unchecked_pair!==null) list.append(text("p","首个未核对配对　"+c.first_unchecked_pair,"signal"));
   if(data.focus) list.append(text("p","抽检与疑点复查 · 未选中 "+c.not_selected_pairs+" 个配对，计入未核对。","muted"));
+  if(data.follow_drift) list.append(text("p","分批抽检 · 额外安排追查 "+c.expanded_batches+" 批，共 "+
+    c.expanded_pairs+" 个配对。缺少判断的批次仍计入未核对。","muted"));
   if(c.mostly_gap_blocks) list.append(text("p","有 "+c.mostly_gap_blocks+
     " 个区间过半配对只有单侧文字。请先检查选章和抽取范围。","signal"));
   for(const s of data.skipped) if(s.reason==="cross_chapter")
@@ -456,6 +458,8 @@ function showCoverage() {
       text("span",names[block.status]+(block.probability!==undefined?" "+percent(block.probability):""),
         block.status==="hold"?"signal":""));
     if(block.reason) row.append(text("span",waiting[block.reason]||block.reason,"muted"));
+    if(block.expanded?.length)
+      row.append(text("span","追加追查 "+block.expanded.map(r=>"["+r.join(", ")+")").join("　"),"muted"));
     if(block.source_only_pairs||block.target_only_pairs)
       row.append(text("span","仅原文 "+block.source_only_pairs+" · 仅译文 "+block.target_only_pairs,
         block.mostly_gaps?"signal":"muted"));

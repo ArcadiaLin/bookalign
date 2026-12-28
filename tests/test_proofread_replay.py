@@ -42,6 +42,15 @@ def test_full_offline_replay_and_human_choice_roundtrip(tmp_path, monkeypatch):
     for name, mistakes, tokens in (("length", 14, 14345), ("labse", 1, 5089)):
         folder = tmp_path / name
         assert result[name]["recorded_tokens"] == tokens
+        sampled = result[f"{name}-drift"]
+        assert sampled["unchecked_pairs"] == 3 and sampled["requests"] == result[name]["requests"] - 1
+        assert sampled["expanded_batches"] == (1 if name == "length" else 0)
+        assert sampled["recorded_tokens"] == (13902 if name == "length" else 4775)
+        assert sampled["after"] == result[name]["after"]
+        full_report, partial_report = (json.loads((d / "report.json").read_text())
+                                       for d in (folder, tmp_path / f"{name}-drift"))
+        assert {r["key"] for r in partial_report["requests"]} < {r["key"] for r in full_report["requests"]}
+        assert partial_report["inventory"]["complete"] and partial_report["follow_drift"]
         for side in ("source", "target"):
             assert result[name]["before"][f"{side}_errors"] == mistakes
             assert result[name]["after"][f"{side}_errors"] == 0

@@ -54,11 +54,11 @@ def restore_cache(folder: Path):
             stream.write(line)
 
 
-def replay(folder, cache, *, scope="full", books=None):
+def replay(folder, cache, *, scope="full", books=None, follow_drift=False):
     session = DecisionSession(GeminiBackend(), cache)
     book, report = write_review_artifacts(
         folder / "alignment.json", folder / "report.json", folder / "review.html",
-        evaluator=proofread, session=session, scope=scope, books=books,
+        evaluator=proofread, session=session, scope=scope, books=books, follow_drift=follow_drift,
     )
     if session.calls or session.hits != report["planned_requests"] or report["coverage"]["unanswered_by_reason"]:
         raise ValueError(f"Incomplete offline replay for {folder.name}")
@@ -68,6 +68,9 @@ def replay(folder, cache, *, scope="full", books=None):
 def totals(report):
     return {"requests": report["planned_requests"], "questions": report["planned_questions"],
             "recorded_tokens": report["usage"]["replayed_input_tokens"],
+            "screened_pairs": report["coverage"]["screened_pairs"],
+            "unchecked_pairs": report["coverage"]["unchecked_pairs"],
+            "expanded_batches": report["coverage"]["expanded_batches"],
             "sent": report["usage"]["requests"], "windows": report["counts"]}
 
 
@@ -85,9 +88,9 @@ def paragraph_scores(book, cases):
     return rows
 
 
-def assess(folder, cache, cases, *, books=None):
+def assess(folder, cache, cases, *, books=None, follow_drift=False):
     """Only in these labelled examples, simulate choosing every closed candidate."""
-    book, report = replay(folder, cache, books=books)
+    book, report = replay(folder, cache, books=books, follow_drift=follow_drift)
     patch = {k: report[k] for k in ("version", "alignment_sha256", "selection")}
     patch.update(kind="proofread", edits=[])
     for w in report["windows"]:
@@ -95,7 +98,7 @@ def assess(folder, cache, cases, *, books=None):
         if path:
             patch["edits"].append({"id": w["id"], "pairs": w["pairs"],
                                    "original": w["candidates"][0], "path": path})
-    selected = apply_corrections(book, patch, alignment_sha256=report["alignment_sha256"])
+    selected = apply_corrections(book, patch, alignment_sha256=report["alignment_sha256"]) if patch["edits"] else book
     for side in ("source", "target"):
         if ([s for p in selected.pairs for s in getattr(p, side)]
                 != [s for p in book.pairs for s in getattr(p, side)]):
@@ -167,9 +170,12 @@ def run(output: Path):
     for name, aligner in (("length", LengthAligner.from_name("length-anchors")), ("labse", RecordedLaBSE())):
         folder = output / name
         folder.mkdir()
-        run_bilingual_epub_pipeline(**settings, aligner=aligner, output_path=folder / "draft.epub",
-                                    alignment_json_output_path=folder / "alignment.json")
+        draft = run_bilingual_epub_pipeline(**settings, aligner=aligner, output_path=folder / "draft.epub",
+                                            alignment_json_output_path=folder / "alignment.json")
         summary[name] = assess(folder, cache, story, books=(source, target))
+        sampled = output / f"{name}-drift"
+        save_alignment_result(draft, sampled / "alignment.json", overwrite=False)
+        summary[sampled.name] = assess(sampled, cache, story, books=(source, target), follow_drift=True)
         reviewed = folder / "reviewed.json"
         if reviewed.exists():
             for mode in ("simple", "source_layout"):
