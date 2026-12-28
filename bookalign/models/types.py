@@ -80,6 +80,8 @@ class AlignedPair:
     source: list[Segment]
     target: list[Segment]
     score: float
+    job_id: str = ''
+    locked: bool = False
 
 
 @dataclass

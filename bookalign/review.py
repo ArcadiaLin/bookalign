@@ -1,0 +1,187 @@
+"""Plan and replay bounded alignment reviews without modifying the original JSON."""
+
+from __future__ import annotations
+
+import argparse
+from collections import Counter, deque
+from dataclasses import dataclass
+from decimal import InvalidOperation
+from hashlib import sha256
+import json
+from math import isfinite
+import os
+from pathlib import Path
+
+from bookalign.align.windows import Window, review_windows
+from bookalign.alignment_json import load_alignment_result
+from bookalign.decision_session import DecisionSession, JevBackend
+from bookalign.decisions import interpret, make_query
+from bookalign.models.types import AlignmentResult
+
+
+@dataclass(frozen=True)
+class ReviewTask:
+    offset: int
+    source: list[str]
+    target: list[str]
+    window: Window
+
+    @property
+    def start(self) -> int:
+        return self.offset + self.window.start
+
+    @property
+    def stop(self) -> int:
+        return self.offset + self.window.stop
+
+
+def _chapter_ranges(alignment: AlignmentResult):
+    """Stop at chapter, user slice and human correction boundaries."""
+    start = 0
+    last = [None, None]
+    for index, pair in enumerate(alignment.pairs):
+        if not pair.source and not pair.target:
+            raise ValueError(f"Empty alignment step at pair {index}")
+        if pair.locked:
+            if start < index:
+                yield start, index
+            start = index + 1
+            last = [None, None]
+            continue
+        if not isfinite(pair.score) or (alignment.score_kind == "path_margin" and pair.score < 0):
+            raise ValueError(f"Invalid score at pair {index}")
+        current = []
+        for segments in (pair.source, pair.target):
+            chapters = {s.chapter_idx for s in segments}
+            if len(chapters) > 1:
+                raise ValueError(f"Split cross-chapter pair {index} before local review")
+            current.append(next(iter(chapters), None))
+        if ((index > start and pair.job_id != alignment.pairs[index - 1].job_id)
+                or any(new is not None and old is not None and new != old for old, new in zip(last, current))):
+            yield start, index
+            start = index
+            last = [None, None]
+        last = [old if new is None else new for old, new in zip(last, current)]
+    if start < len(alignment.pairs):
+        yield start, len(alignment.pairs)
+
+
+def plan_reviews(alignment: AlignmentResult, *, stride: int = 32, candidates: int = 5) -> list[ReviewTask]:
+    tasks = []
+    for start, stop in _chapter_ranges(alignment):
+        pairs = alignment.pairs[start:stop]
+        left = [s.text for p in pairs for s in p.source]
+        right = [s.text for p in pairs for s in p.target]
+        steps = tuple((len(p.source), len(p.target)) for p in pairs)
+        margins = tuple(p.score for p in pairs) if alignment.score_kind == "path_margin" else None
+        for window in review_windows(left, right, steps, margins, rules=True, stride=stride, candidates=candidates):
+            tasks.append(ReviewTask(start, left, right, window))
+    return tasks
+
+
+def _spread(items: list[ReviewTask]):
+    """Visit midpoints of successively shorter intervals across the entire book."""
+    queue = deque([(0, len(items))])
+    while queue:
+        left, right = queue.popleft()
+        if left < right:
+            mid = (left + right) // 2
+            yield items[mid]
+            queue.extend([(left, mid), (mid + 1, right)])
+
+
+def prioritize(tasks: list[ReviewTask]):
+    # Keep one slot in four for apparently unambiguous stretches when possible.
+    checks = list(_spread([t for t in tasks if "spot_check" in t.window.reasons]))
+    risks = sorted(_spread([t for t in tasks if "spot_check" not in t.window.reasons]),
+                   key=lambda t: t.window.priority)
+    for index in range(max((len(risks) + 2) // 3, len(checks))):
+        yield from risks[index * 3:index * 3 + 3]
+        if index < len(checks):
+            yield checks[index]
+
+
+def review(
+    alignment: AlignmentResult, *, session: DecisionSession | None = None,
+    mode: str = "links", threshold: float = 0.85, stride: int = 32, candidates: int = 5,
+) -> dict:
+    if not 0.5 < threshold <= 1:
+        raise ValueError("threshold must be in (0.5, 1]")
+    if mode not in ("paths", "links"):
+        raise ValueError("mode must be paths or links")
+    tasks = plan_reviews(alignment, stride=stride, candidates=candidates)
+    items = []
+    for rank, task in enumerate(prioritize(tasks), 1):
+        window = task.window
+        info = window.summary()
+        info["pairs"] = [task.start, task.stop]
+        info["id"] = f"window-{task.start:06d}"
+        info["rank"] = rank
+        info["questions"] = 0
+        if len(window.candidates) < 2:
+            info.update(status="review", reason="no_alternative")
+        else:
+            query = make_query(window, task.source, task.target, mode)
+            info["questions"] = len(query.questions)
+            if session is None:
+                info.update(status="review", reason="local_only")
+            else:
+                response = session.ask(query)
+                info.update(response)
+                if "answers" in response:
+                    info.update(interpret(query, response["answers"], window, threshold))
+        items.append(info)
+    items.sort(key=lambda item: item["pairs"][0])
+    return {
+        "version": 1, "pair_count": len(alignment.pairs), "score_kind": alignment.score_kind,
+        "locked_pairs": sum(p.locked for p in alignment.pairs),
+        "planned_requests": sum(bool(t["questions"]) for t in items),
+        "planned_questions": sum(t["questions"] for t in items),
+        "stride": stride, "candidates": candidates, "mode": mode, "threshold": threshold,
+        "usage": session.summary() if session else {"mode": "off", "requests": 0, "estimated_usd": 0.0},
+        "counts": dict(Counter(item["status"] for item in items)),
+        "windows": items,
+    }
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("alignment", type=Path)
+    parser.add_argument("--output", type=Path, required=True, help="Write a text-free JSON report")
+    parser.add_argument("--stride", type=int, default=32, help="Spot-check interval, or 0 to disable")
+    parser.add_argument("--candidates", type=int, default=5)
+    parser.add_argument("--mode", choices=("links", "paths"), default="links")
+    parser.add_argument("--threshold", type=float, default=0.85, help="Advisory only. Never applies changes")
+    parser.add_argument("--dm", choices=("off", "replay", "jev"), default="off",
+                        help="Only jev uploads the selected windows to TypeSafe and may incur charges")
+    parser.add_argument("--cache-dir", type=Path, help="Default: decision-cache beside the report")
+    parser.add_argument("--max-requests", type=int, default=250)
+    parser.add_argument("--max-input-tokens", type=int, default=200_000)
+    parser.add_argument("--max-usd", default="0.01")
+    args = parser.parse_args()
+    if args.output.resolve() == args.alignment.resolve():
+        parser.error("Review output must not overwrite the alignment")
+    if args.dm == "jev" and not os.environ.get("TYPESAFE_API_KEY"):
+        parser.error("Live Jev requires TYPESAFE_API_KEY")
+    session = None
+    try:
+        if args.dm != "off":
+            session = DecisionSession(
+                JevBackend(), args.cache_dir or args.output.parent / "decision-cache", live=args.dm == "jev",
+                max_requests=args.max_requests, max_input_tokens=args.max_input_tokens, max_usd=args.max_usd,
+            )
+        identity = sha256(args.alignment.read_bytes()).hexdigest()
+        result = review(
+            load_alignment_result(args.alignment), session=session, mode=args.mode, threshold=args.threshold,
+            stride=args.stride, candidates=args.candidates,
+        )
+        result["alignment_sha256"] = identity
+    except (ValueError, InvalidOperation, OSError) as error:
+        parser.error(str(error))
+    args.output.parent.mkdir(parents=True, exist_ok=True)
+    args.output.write_text(json.dumps(result, indent=2, allow_nan=False), encoding="utf-8")
+    print(json.dumps({key: result[key] for key in ("counts", "planned_requests", "planned_questions", "usage")}))
+
+
+if __name__ == "__main__":
+    main()

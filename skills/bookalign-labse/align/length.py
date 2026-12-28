@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from array import array
 from dataclasses import dataclass
-from math import ceil, erfc, inf, log, sqrt
+from math import ceil, erfc, inf, isfinite, log, sqrt
 import re
 import unicodedata
 
@@ -62,14 +62,25 @@ def _features(texts: list[str]) -> list[list[_Features]]:
 class LengthCosts:
     """Reuse one length ratio for a complete slice and its local alternatives."""
 
-    def __init__(self, source: list[str], target: list[str], *, rules: bool, ratio: float | None = None):
+    def __init__(
+        self, source: list[str], target: list[str], *, rules: bool,
+        ratio: float | None = None, use_questions: bool | None = None,
+    ):
         self.n, self.m = len(source), len(target)
         self.src, self.tgt = _features(source), _features(target)
         self.rules = rules
+        # Editions can mark questions very differently. Ignore this cue when
+        # fewer than two thirds could possibly match across the whole slice.
+        if use_questions is None:
+            counts = [sum(x.question for x in side[1]) for side in (self.src, self.tgt)]
+            use_questions = min(counts) > 0 and 3 * min(counts) >= 2 * max(counts)
+        self.use_questions = use_questions
         if ratio is None:
             src_total = sum(x.size for x in self.src[1] if not (rules and x.addition))
             tgt_total = sum(x.size for x in self.tgt[1] if not (rules and x.addition))
             ratio = (tgt_total or 1) / (src_total or 1)
+        if not isfinite(ratio) or ratio <= 0:
+            raise ValueError("Length ratio must be finite and positive")
         self.ratio = ratio
 
     def cost(self, i: int, j: int, move: int) -> float:
@@ -87,7 +98,7 @@ class LengthCosts:
         if self.rules:
             if left.numbers != right.numbers:
                 score += 5.0 if left.numbers and right.numbers else 3.0
-            if left.question != right.question:
+            if self.use_questions and left.question != right.question:
                 score += 1.0
             if left.addition != right.addition:
                 score += 6.0
@@ -195,7 +206,7 @@ class LengthAligner(BaseAligner):
     granularity = "paragraph"
 
     def __init__(self, *, rules: bool = False, band: int = 24, max_cells: int = 4_000_000):
-        if band < 1 or max_cells < 1:
+        if type(band) is not int or type(max_cells) is not int or band < 1 or max_cells < 1:
             raise ValueError("band and max_cells must be positive")
         self.rules = rules
         self.band = band

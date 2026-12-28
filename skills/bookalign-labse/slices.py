@@ -269,7 +269,7 @@ def align_from_slice_plan(
             granularity=level,
             aligner=aligner,
         )
-        combined.pairs.extend(result.pairs)
+        combined.pairs.extend(replace(pair, job_id=job_id) for pair in result.pairs)
         combined.score_kind = result.score_kind
         combined.retained_source_segments.extend(src.retained)
         combined.retained_target_segments.extend(tgt.retained)

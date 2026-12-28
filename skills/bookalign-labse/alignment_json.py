@@ -48,14 +48,20 @@ def _pair_to_dict(pair: AlignedPair) -> dict:
         'source': [_segment_to_dict(segment) for segment in pair.source],
         'target': [_segment_to_dict(segment) for segment in pair.target],
         'score': pair.score,
+        **({'job_id': pair.job_id} if pair.job_id else {}),
+        **({'locked': True} if pair.locked else {}),
     }
 
 
 def _pair_from_dict(payload: dict) -> AlignedPair:
+    if not isinstance(payload.get('job_id', ''), str) or not isinstance(payload.get('locked', False), bool):
+        raise ValueError('Invalid pair metadata')
     return AlignedPair(
         source=[_segment_from_dict(item) for item in payload.get('source', [])],
         target=[_segment_from_dict(item) for item in payload.get('target', [])],
         score=float(payload.get('score', 0.0)),
+        job_id=payload.get('job_id', ''),
+        locked=payload.get('locked', False),
     )
 
 
