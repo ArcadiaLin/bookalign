@@ -10,6 +10,7 @@ from alignment_json import load_alignment_result, save_alignment_result
 from api import extract_book, load_epub, save_extraction_json
 from epub.builder import build_bilingual_epub, build_bilingual_epub_on_source_layout
 from models.types import AlignmentResult, BookExtraction
+from output_paths import check_outputs
 
 
 def build_bilingual_epub_from_alignment(
@@ -92,6 +93,7 @@ def run_bilingual_production(
     aligner,
     allow_partial: bool = False,
     slice_plan: dict | None = None,
+    slice_plan_path: str | Path | None = None,
     alignment_json_input_path: str | Path | None = None,
     builder_mode: str = "source_layout",
     writeback_mode: str = "paragraph",
@@ -104,10 +106,18 @@ def run_bilingual_production(
     if (slice_plan is None) == (alignment_json_input_path is None):
         raise ValueError("Choose a slice plan or an existing alignment")
     artifacts_dir = Path(artifacts_dir)
-    for book_path in (source_epub_path, target_epub_path):
-        if Path(book_path).resolve() in {(artifacts_dir / name).resolve()
-                                       for name in ("preview.epub", "bilingual.epub")}:
-            raise ValueError("Production output must not overwrite either input EPUB")
+    alignment_path = artifacts_dir / "alignment.json"
+    reuse_alignment = (alignment_json_input_path is not None
+                       and Path(alignment_json_input_path).resolve() == alignment_path.resolve())
+    # Include the review files written by the standalone entry point as well.
+    destinations = [artifacts_dir / name for name in (
+        "source_extraction.json", "target_extraction.json", "slice_manifest.json",
+        "preview.epub", "bilingual.epub", "review_queue.json", "review_queue.html",
+        "epub_audit.json", "alignment_report.json", "review.html",
+    )]
+    if not reuse_alignment:
+        destinations.append(alignment_path)
+    check_outputs([source_epub_path, target_epub_path, slice_plan_path, alignment_json_input_path], destinations)
     artifacts_dir.mkdir(parents=True, exist_ok=True)
 
     source_extraction = extract_book(source_epub_path, language=source_lang)
@@ -133,8 +143,7 @@ def run_bilingual_production(
 
     if writeback_mode == "inline" and alignment.granularity != "sentence":
         raise ValueError("Inline writeback requires sentence granularity")
-    alignment_path = artifacts_dir / "alignment.json"
-    if alignment_json_input_path is None or Path(alignment_json_input_path).resolve() != alignment_path.resolve():
+    if not reuse_alignment:
         save_alignment_result(alignment, alignment_path)
     (artifacts_dir / "slice_manifest.json").write_text(
         json.dumps(slice_manifest, ensure_ascii=False, indent=2),

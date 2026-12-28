@@ -19,6 +19,7 @@ from bookalign.epub.builder import (
 )
 from bookalign.epub.reader import read_epub
 from bookalign.models.types import AlignmentResult, Segment
+from bookalign.output_paths import check_outputs
 from bookalign.slices import align_from_slice_plan, inspect_alignment
 
 from bookalign.chapters import (
@@ -581,10 +582,8 @@ def run_bilingual_epub_pipeline(
         raise ValueError('Use either an existing alignment or a new alignment run')
     if slice_plan is not None and (enable_local_realign or chapter_match_mode is not None):
         raise ValueError('Explicit slices cannot be combined with automatic chapter matching or local realignment')
-    inputs = {Path(p).resolve() for p in (source_epub_path, target_epub_path, alignment_json_input_path) if p}
-    outputs = [Path(p).resolve() for p in (output_path, alignment_json_output_path, report_path) if p]
-    if len(set(outputs)) != len(outputs) or inputs.intersection(outputs):
-        raise ValueError('All output files must be distinct and must not overwrite inputs')
+    check_outputs((source_epub_path, target_epub_path, alignment_json_input_path),
+                  (output_path, alignment_json_output_path, report_path))
     source_book = read_epub(source_epub_path)
     target_book = read_epub(target_epub_path)
 

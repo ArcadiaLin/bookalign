@@ -117,6 +117,37 @@ def test_budget_evaluation_can_replay_gemini_without_credentials_or_live_request
     assert curve([_case()], cache_dir=tmp_path, caps=[1])["rows"][0]["cache_hits"] == 0
 
 
+def test_preflight_rejects_file_conflicts_before_live_requests(tmp_path):
+    from bookalign.alignment_json import save_alignment_result
+    from bookalign.review import write_review_artifacts
+
+    path = save_alignment_result(_alignment(), tmp_path / "book.json")
+    before = path.read_bytes()
+    output = tmp_path / "report.json"
+    for report, html, cache in (
+        (path, None, tmp_path), (tmp_path, None, tmp_path), (output, output / "report.html", tmp_path),
+        (output, None, path), (output, None, output), (output, output, tmp_path),
+    ):
+        session = DecisionSession(GeminiBackend(), cache, live=True)
+        with pytest.raises(ValueError):
+            write_review_artifacts(path, report, html, session=session)
+        assert session.calls == 0
+    assert not output.exists() and path.read_bytes() == before
+
+
+def test_an_output_cannot_be_a_hard_link_to_an_input(tmp_path):
+    from bookalign.output_paths import check_outputs
+
+    path, alias = tmp_path / "input", tmp_path / "output"
+    path.write_bytes(b"keep")
+    try:
+        alias.hardlink_to(path)
+    except OSError:
+        pytest.skip("Test directory does not support hard links")
+    with pytest.raises(ValueError, match="not overwrite"):
+        check_outputs([path], [alias])
+
+
 @pytest.mark.parametrize("bad", ["http", "invalid_total", "unexpected_output", "missing_usage", "model"])
 def test_failures_stop_spending_without_reporting_body(tmp_path, monkeypatch, bad):
     class Transport:

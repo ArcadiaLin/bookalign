@@ -65,3 +65,32 @@ def test_skill_only_shows_requested_windows_and_respects_locks(tmp_path):
     final = _run(tmp_path, *build, "--artifacts-dir", "final", "--alignment-json-input", corrected)
     assert final["review"]["locked_pairs"] == patched["locked_pairs"]
     assert final["review"]["windows"] == 0 and final["complete"]
+
+
+def test_skill_refuses_colliding_plans_and_alignment_inputs_before_writing(tmp_path):
+    books = tmp_path / "books"
+    demo(books)
+    build = ("scripts/build_bilingual_epub.py", "--source-epub", books / "source.epub",
+             "--target-epub", books / "target.epub", "--aligner", "length-rules", "--compact")
+    for index, (argument, name) in enumerate((
+        ("--slice-plan-json", "alignment.json"),
+        ("--slice-plan-json", "alignment_report.json"),
+        ("--alignment-json-input", "target_extraction.json"),
+        ("--alignment-json-input", "review_queue.json"),
+    )):
+        out = tmp_path / f"run-{index}"
+        out.mkdir()
+        path = out / name
+        before = (books / "alignment.json").read_bytes()
+        path.write_bytes(before)
+        message = _run(tmp_path, *build, "--artifacts-dir", out, argument, path, ok=False)
+        assert "must not overwrite" in message
+        assert list(out.iterdir()) == [path] and path.read_bytes() == before
+
+    # A same-directory rebuild deliberately keeps this exact alignment snapshot.
+    out = tmp_path / "reuse"
+    out.mkdir()
+    path = out / "alignment.json"
+    path.write_bytes(before + b"\n ")
+    result = _run(tmp_path, *build, "--artifacts-dir", out, "--alignment-json-input", path)
+    assert result["complete"] and path.read_bytes() == before + b"\n "

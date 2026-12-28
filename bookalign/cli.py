@@ -8,6 +8,7 @@ from pathlib import Path
 
 from bookalign.align.bertalign_adapter import BertalignAdapter
 from bookalign.align.length import CPU_ALIGNERS, LengthAligner
+from bookalign.output_paths import check_outputs
 from bookalign.pipeline import run_bilingual_epub_pipeline
 
 
@@ -97,11 +98,8 @@ def main() -> None:
     if args.slice_plan_json:
         if args.alignment_json_input or args.chapter_match_mode or args.enable_local_realign:
             parser.error('Slice plans cannot be combined with an alignment input or automatic chapter options.')
-        if args.slice_plan_json.resolve() in {
-            Path(p).resolve() for p in (args.output_epub, args.alignment_json_output, args.report_json) if p
-        }:
-            parser.error('Outputs must not overwrite the slice plan.')
         try:
+            check_outputs([args.slice_plan_json], [args.output_epub, args.alignment_json_output, args.report_json])
             slice_plan = json.loads(args.slice_plan_json.read_text(encoding='utf-8'))
         except (OSError, ValueError) as exc:
             parser.error(str(exc))

@@ -21,6 +21,7 @@ from decisions import (
 )
 from gemini import GeminiBackend
 from models.types import AlignmentResult
+from output_paths import check_outputs
 
 
 @dataclass(frozen=True)
@@ -258,9 +259,8 @@ def write_review_artifacts(
     source: Path, output: Path, html: Path | None = None, **options,
 ) -> tuple[AlignmentResult, dict]:
     """Render a queue and an optional editor from one immutable file snapshot."""
-    paths = [p.resolve() for p in (source, output, html) if p]
-    if len(set(paths)) != len(paths):
-        raise ValueError("Use distinct paths for alignment, review output and HTML")
+    session = options.get("session")
+    check_outputs([source], [output, html], directories=[session.cache_dir] if session else [])
     alignment, identity = load_alignment_snapshot(source)
     result = review(alignment, **options)
     result["alignment_sha256"] = identity
@@ -311,6 +311,7 @@ def main() -> None:
     try:
         if args.dm != "off":
             if args.dm == "gemini":
+                check_outputs([args.env_file], [args.output, args.html])
                 backend = GeminiBackend.from_environment(args.env_file)
             elif args.dm == "gemini-replay":
                 backend = GeminiBackend()

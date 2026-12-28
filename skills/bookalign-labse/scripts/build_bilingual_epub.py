@@ -132,6 +132,7 @@ def main() -> None:
         target_lang=args.target_lang,
         aligner=aligner,
         slice_plan=slice_plan,
+        slice_plan_path=args.slice_plan_json,
         allow_partial=args.allow_partial,
         alignment_json_input_path=args.alignment_json_input,
         builder_mode=args.builder_mode,

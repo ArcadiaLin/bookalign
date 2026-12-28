@@ -34,6 +34,7 @@ SHARED = (
     "gemini.py",
     "models/__init__.py",
     "models/types.py",
+    "output_paths.py",
     "plan.py",
     "review.py",
     "review_html.py",
