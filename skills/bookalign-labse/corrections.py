@@ -10,7 +10,7 @@ import json
 from pathlib import Path
 
 from align.path import decode, encode, spans
-from alignment_json import load_alignment_result, save_alignment_result
+from alignment_json import load_alignment_snapshot, save_alignment_result
 from models.types import AlignedPair, AlignmentResult
 from review import plan_reviews
 
@@ -74,9 +74,9 @@ def apply_corrections(alignment: AlignmentResult, edits: dict, *, alignment_sha2
 def apply_file(source: Path, corrections: Path, output: Path) -> AlignmentResult:
     if output.exists() or output.resolve() in {source.resolve(), corrections.resolve()}:
         raise ValueError("Choose a new output file. Existing files are never replaced.")
-    identity = sha256(source.read_bytes()).hexdigest()
+    alignment, identity = load_alignment_snapshot(source)
     edits = json.loads(corrections.read_text(encoding="utf-8"))
-    result = apply_corrections(load_alignment_result(source), edits, alignment_sha256=identity)
+    result = apply_corrections(alignment, edits, alignment_sha256=identity)
     if sha256(source.read_bytes()).hexdigest() != identity:
         raise ValueError("Alignment changed while reading")
     save_alignment_result(result, output, overwrite=False)

@@ -7,14 +7,13 @@ import argparse
 from collections import Counter, deque
 from dataclasses import dataclass
 from decimal import InvalidOperation
-from hashlib import sha256
 import json
 from math import isfinite
 import os
 from pathlib import Path
 
 from align.windows import Window, review_windows
-from alignment_json import load_alignment_result
+from alignment_json import load_alignment_snapshot
 from decision_session import DecisionSession, JevBackend
 from decisions import interpret, make_query
 from models.types import AlignmentResult
@@ -147,6 +146,25 @@ def review(
     }
 
 
+def write_review_artifacts(
+    source: Path, output: Path, html: Path | None = None, **options,
+) -> tuple[AlignmentResult, dict]:
+    """Render a queue and an optional editor from one immutable file snapshot."""
+    paths = [p.resolve() for p in (source, output, html) if p]
+    if len(set(paths)) != len(paths):
+        raise ValueError("Use distinct paths for alignment, review output and HTML")
+    alignment, identity = load_alignment_snapshot(source)
+    result = review(alignment, **options)
+    result["alignment_sha256"] = identity
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text(json.dumps(result, indent=2, allow_nan=False), encoding="utf-8")
+    if html:
+        from review_html import write_review_html
+
+        write_review_html(alignment, result, html)
+    return alignment, result
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("alignment", type=Path)
@@ -163,9 +181,6 @@ def main() -> None:
     parser.add_argument("--max-input-tokens", type=int, default=200_000)
     parser.add_argument("--max-usd", default="0.01")
     args = parser.parse_args()
-    paths = [p.resolve() for p in (args.alignment, args.output, args.html) if p]
-    if len(set(paths)) != len(paths):
-        parser.error("Use distinct paths for alignment, review output and HTML")
     if args.dm == "jev" and not os.environ.get("TYPESAFE_API_KEY"):
         parser.error("Live Jev requires TYPESAFE_API_KEY")
     session = None
@@ -175,21 +190,12 @@ def main() -> None:
                 JevBackend(), args.cache_dir or args.output.parent / "decision-cache", live=args.dm == "jev",
                 max_requests=args.max_requests, max_input_tokens=args.max_input_tokens, max_usd=args.max_usd,
             )
-        identity = sha256(args.alignment.read_bytes()).hexdigest()
-        alignment = load_alignment_result(args.alignment)
-        result = review(
-            alignment, session=session, mode=args.mode, threshold=args.threshold,
-            stride=args.stride, candidates=args.candidates,
+        _, result = write_review_artifacts(
+            args.alignment, args.output, args.html, session=session, mode=args.mode,
+            threshold=args.threshold, stride=args.stride, candidates=args.candidates,
         )
-        result["alignment_sha256"] = identity
     except (ValueError, InvalidOperation, OSError) as error:
         parser.error(str(error))
-    args.output.parent.mkdir(parents=True, exist_ok=True)
-    args.output.write_text(json.dumps(result, indent=2, allow_nan=False), encoding="utf-8")
-    if args.html:
-        from review_html import write_review_html
-
-        write_review_html(alignment, result, args.html)
     print(json.dumps({key: result[key] for key in ("counts", "planned_requests", "planned_questions", "usage")}))
 
 

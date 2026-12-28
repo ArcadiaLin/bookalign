@@ -15,16 +15,7 @@ from ebooklib import epub
 
 import api
 import service
-
-
-class StubAligner:
-    """Deterministic aligner for installation checks."""
-
-    def align(self, src_texts: list[str], tgt_texts: list[str]) -> list[tuple[list[int], list[int], float]]:
-        return [
-            ([index], [index], 1.0)
-            for index in range(min(len(src_texts), len(tgt_texts)))
-        ]
+from align.length import LengthAligner
 
 
 def _build_book(title: str, language: str, chapters: list[tuple[str, str]]) -> epub.EpubBook:
@@ -88,13 +79,17 @@ def run_smoke_test() -> dict[str, object]:
             target_extraction,
             source_chapter_id,
             target_chapter_id,
-            aligner=StubAligner(),
+            aligner=LengthAligner(rules=True),
+            granularity="paragraph",
         )
         summary = service.get_alignment_summary(alignment)
         pairs = service.get_aligned_pairs(alignment, limit=5)
 
+        if summary["pair_count"] != 2 or any(len(p.source) != 1 or len(p.target) != 1 for p in alignment.pairs):
+            raise RuntimeError("Offline alignment did not preserve both fixture pairs")
         return {
             "ok": True,
+            "aligner": alignment.aligner_name,
             "chapter_count": len(chapters["chapters"]),
             "preview_text": preview["preview_text"],
             "search_match_count": len(search["matches"]),
@@ -119,7 +114,7 @@ def main() -> None:
         return
 
     print(json.dumps(result, ensure_ascii=False, indent=2))
-    print("Smoke test passed: extraction, inspection, search, and local stub alignment are usable.")
+    print("Smoke test passed: extraction, inspection, search, and offline paragraph alignment are usable.")
 
 
 if __name__ == "__main__":

@@ -14,6 +14,8 @@ from align.bertalign_adapter import BertalignAdapter  # noqa: E402
 from align.length import CPU_ALIGNERS, LengthAligner  # noqa: E402
 from epub.audit import audit_epub  # noqa: E402
 from production import run_bilingual_production, write_json  # noqa: E402
+from review import write_review_artifacts  # noqa: E402
+from alignment_json import load_alignment_result  # noqa: E402
 import service  # noqa: E402
 
 
@@ -31,6 +33,8 @@ def build_parser() -> argparse.ArgumentParser:
         "--allow-partial", action="store_true",
         help="Permit unselected body paragraphs and write preview.epub for partial plans.",
     )
+    parser.add_argument("--compact", action="store_true",
+                        help="Print counts and paths only. Keep detailed coverage in the report.")
     parser.add_argument("--source-lang", default="ja", help="Source language code. Default: ja")
     parser.add_argument("--target-lang", default="zh", help="Target language code. Default: zh")
     parser.add_argument("--aligner", choices=("bertalign", *CPU_ALIGNERS), default="bertalign")
@@ -139,17 +143,37 @@ def main() -> None:
         include_extra_target_appendix=not args.exclude_extra_target_appendix,
     )
 
-    alignment = service.read_alignment_artifact(outputs["alignment_json"], view="stats")
-    alignment["slice_coverage"] = outputs["slice_coverage"]
+    directory = Path(args.artifacts_dir)
+    alignment_path = Path(outputs["alignment_json"])
+    queue_json, queue_html = directory / "review_queue.json", directory / "review_queue.html"
+    try:
+        alignment, queue = write_review_artifacts(alignment_path, queue_json, queue_html)
+    except ValueError as error:
+        # A legacy file may contain pairs crossing chapter boundaries. Preserve
+        # its build and diagnostics without claiming to have reviewed it.
+        alignment = load_alignment_result(alignment_path)
+        outputs["review"] = {"available": False, "reason": str(error)}
+    else:
+        outputs["review_queue_json"] = str(queue_json)
+        outputs["review_queue_html"] = str(queue_html)
+        outputs["review"] = {
+            "available": True, "windows": len(queue["windows"]), "locked_pairs": queue["locked_pairs"],
+            "planned_requests": queue["planned_requests"], "planned_questions": queue["planned_questions"],
+            "requests": queue["usage"]["requests"],
+        }
+    stats = service.get_alignment_summary(alignment)
+    stats["inspection"] = service.inspect_alignment(alignment)
+    stats["slice_coverage"] = outputs["slice_coverage"]
+    stats["review"] = outputs["review"]
     audit = audit_epub(outputs["output_epub"])
-    outputs["epub_audit_json"] = str(write_json(Path(args.artifacts_dir) / "epub_audit.json", audit))
+    outputs["epub_audit_json"] = str(write_json(directory / "epub_audit.json", audit))
     outputs["epub_issues"] = audit["counts"]
-    write_json(Path(args.artifacts_dir) / "alignment_report.json", alignment)
-    service.export_review_html_from_artifact(
-        outputs["alignment_json"],
-        Path(args.artifacts_dir) / "review.html",
-    )
-    print(json.dumps(outputs, ensure_ascii=False, indent=2))
+    outputs["alignment_report_json"] = str(write_json(directory / "alignment_report.json", stats))
+    service.export_review_html(alignment, directory / "review.html")
+    if args.compact:
+        outputs["complete"] = outputs.pop("slice_coverage")["complete"]
+        outputs["pair_count"] = stats["pair_count"]
+    print(json.dumps(outputs, ensure_ascii=False, indent=None if args.compact else 2))
 
 
 if __name__ == "__main__":

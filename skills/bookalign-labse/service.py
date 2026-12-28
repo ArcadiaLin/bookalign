@@ -15,7 +15,7 @@ from lxml import etree
 
 from alignment_json import load_alignment_result, save_alignment_result
 from align.aligner import align_segments
-from align.bertalign_adapter import BertalignAdapter
+from align.base import BaseAligner
 from api import _resolve_chapter, get_chapter_records, list_chapters, load_epub
 from epub.builder import build_bilingual_epub, build_bilingual_epub_on_source_layout
 from epub.cfi import resolve_cfi as resolve_epub_cfi
@@ -302,7 +302,7 @@ def align_chapter_pair(
     source_chapter_id: str | int,
     target_chapter_id: str | int,
     granularity: str = "sentence",
-    aligner: BertalignAdapter | None = None,
+    aligner: BaseAligner | None = None,
 ) -> AlignmentResult:
     source_records = _alignable_records(source_extraction, source_chapter_id, granularity)
     target_records = _alignable_records(target_extraction, target_chapter_id, granularity)
@@ -322,7 +322,7 @@ def align_chapter_ranges(
     source_chapter_ids: Iterable[str | int],
     target_chapter_ids: Iterable[str | int],
     granularity: str = "sentence",
-    aligner: BertalignAdapter | None = None,
+    aligner: BaseAligner | None = None,
 ) -> AlignmentResult:
     source_records = _flatten_alignable_records(source_extraction, source_chapter_ids, granularity)
     target_records = _flatten_alignable_records(target_extraction, target_chapter_ids, granularity)
@@ -358,6 +358,7 @@ def get_alignment_summary(alignment: AlignmentResult) -> dict:
         "target_lang": alignment.target_lang,
         "granularity": alignment.granularity,
         "score_kind": alignment.score_kind,
+        "aligner_name": alignment.aligner_name,
         "pair_count": len(alignment.pairs),
         "source_segment_count": source_segments,
         "target_segment_count": target_segments,

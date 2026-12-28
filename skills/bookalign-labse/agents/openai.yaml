@@ -1,4 +1,4 @@
 interface:
-  display_name: "Bookalign LaBSE"
-  short_description: "Stepwise EPUB extraction and alignment skill"
-  default_prompt: "Use $bookalign-labse to inspect two EPUBs, review chapter matches, and align one chapter pair at a time."
+  display_name: "BookAlign"
+  short_description: "Align bilingual EPUBs offline and review uncertain passages"
+  default_prompt: "Use $bookalign-labse to plan chapter matches for my two EPUBs, build a local draft, and show me the passages worth checking."

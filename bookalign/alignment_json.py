@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from hashlib import sha256
 import json
 from pathlib import Path
 
@@ -29,7 +30,19 @@ def save_alignment_result(alignment: AlignmentResult, path: str | Path, *, overw
 
 
 def load_alignment_result(path: str | Path) -> AlignmentResult:
-    payload = json.loads(Path(path).read_text(encoding='utf-8'))
+    return _from_payload(json.loads(Path(path).read_text(encoding='utf-8')))
+
+
+def load_alignment_snapshot(path: str | Path) -> tuple[AlignmentResult, str]:
+    """Bind a review or edit to the exact bytes that were parsed."""
+    data = Path(path).read_bytes()
+    identity = sha256(data).hexdigest()
+    payload = json.loads(data.decode('utf-8'))
+    del data
+    return _from_payload(payload), identity
+
+
+def _from_payload(payload: dict) -> AlignmentResult:
     return AlignmentResult(
         pairs=[_pair_from_dict(item) for item in payload.get('pairs', [])],
         source_lang=payload.get('source_lang', ''),

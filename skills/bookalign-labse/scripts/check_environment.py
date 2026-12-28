@@ -13,10 +13,13 @@ import sys
 from _bootstrap import ensure_skill_root
 
 
-_LOCAL_MODEL_CANDIDATES = [
-    Path("/root/models/LaBSE"),
-    Path("/root/.cache/huggingface/hub/models--sentence-transformers--LaBSE"),
-]
+def _model_candidates(explicit: Path | None) -> list[Path]:
+    if explicit is not None:
+        return [explicit.expanduser().resolve()]
+    home = Path.home()
+    hub = Path(os.environ.get("HF_HOME", home / ".cache/huggingface")) / "hub"
+    snapshots = hub / "models--sentence-transformers--LaBSE" / "snapshots"
+    return [home / "models/LaBSE", *sorted(snapshots.glob("*"))]
 
 
 def _module_status(name: str) -> dict[str, object]:
@@ -40,7 +43,7 @@ def _torch_status() -> dict[str, object]:
         import torch
     except Exception as exc:  # pragma: no cover - defensive reporting
         status["available"] = False
-        status["error"] = repr(exc)
+        status["error"] = type(exc).__name__
         status["cuda_built"] = False
         status["cuda_available"] = False
         status["device_count"] = 0
@@ -60,7 +63,11 @@ def _torch_status() -> dict[str, object]:
 def _model_candidate_status(path: Path) -> dict[str, object]:
     config_path = path / "config.json"
     modules_path = path / "modules.json"
-    sentence_transformers_ready = path.is_dir() and config_path.exists() and modules_path.exists()
+    weights = ("model.safetensors", "pytorch_model.bin",
+               "model.safetensors.index.json", "pytorch_model.bin.index.json")
+    sentence_transformers_ready = (
+        config_path.is_file() and modules_path.is_file() and any((path / item).is_file() for item in weights)
+    )
     return {
         "path": str(path),
         "exists": path.exists(),
@@ -69,57 +76,25 @@ def _model_candidate_status(path: Path) -> dict[str, object]:
     }
 
 
-def inspect_environment() -> dict[str, object]:
+def inspect_environment(*, core_only: bool = False, model_path: Path | None = None) -> dict[str, object]:
     skill_root = ensure_skill_root()
     vendor_root = skill_root / "vendor" / "bertalign"
-
-    core_modules = [
-        "ebooklib",
-        "lxml",
-        "pysbd",
-    ]
-    optional_align_modules = [
-        "numpy",
-        "faiss",
-        "numba",
-        "googletrans",
-        "sentence_transformers",
-        "sentence_splitter",
-    ]
-
-    torch_status = _torch_status()
-    hf_token_present = bool(os.environ.get("HF_TOKEN"))
-    model_candidates = [_model_candidate_status(path) for path in _LOCAL_MODEL_CANDIDATES]
-    local_model_ready = any(candidate["sentence_transformers_ready"] for candidate in model_candidates)
-    preferred_local_model = next(
-        (candidate["path"] for candidate in model_candidates if candidate["sentence_transformers_ready"]),
-        None,
-    )
-
-    local_align_dependencies_ready = all(_module_status(name)["available"] for name in optional_align_modules)
-    if not torch_status["available"]:
-        local_align_dependencies_ready = False
-
-    if local_align_dependencies_ready and local_model_ready and torch_status["cuda_available"]:
-        recommended_backend = "local_cuda"
-        recommended_model_name = preferred_local_model
-        recommended_device = "cuda"
-    elif local_align_dependencies_ready and local_model_ready:
-        recommended_backend = "local_cpu"
-        recommended_model_name = preferred_local_model
-        recommended_device = "cpu"
-    elif hf_token_present:
-        recommended_backend = "hf_inference"
-        recommended_model_name = "rasa/LaBSE"
-        recommended_device = "cpu"
-    elif local_align_dependencies_ready:
-        recommended_backend = "local_model_missing"
-        recommended_model_name = None
-        recommended_device = "cuda" if torch_status["cuda_available"] else "cpu"
-    else:
-        recommended_backend = "inspection_only"
-        recommended_model_name = None
-        recommended_device = None
+    core = [_module_status(name) for name in ("ebooklib", "lxml", "pysbd")]
+    ready = sys.version_info >= (3, 12) and all(m["available"] for m in core)
+    optional = [] if core_only else [_module_status(name) for name in (
+        "numpy", "faiss", "numba", "googletrans", "sentence_transformers", "sentence_splitter",
+    )]
+    torch_status = {"checked": False} if core_only else {**_torch_status(), "checked": True}
+    candidates = [] if core_only else [_model_candidate_status(p) for p in _model_candidates(model_path)]
+    preferred = next((c["path"] for c in candidates if c["sentence_transformers_ready"]), None)
+    dependencies = bool(vendor_root.is_dir() and torch_status.get("available")
+                        and all(m["available"] for m in optional))
+    backend, model, device = "missing_core", None, None
+    if ready:
+        backend, device = "length-rules", "cpu"
+        if dependencies and preferred:
+            device = "cuda" if torch_status["cuda_available"] else "cpu"
+            backend, model = f"local_{device}", preferred
 
     return {
         "skill_root": str(skill_root),
@@ -131,19 +106,20 @@ def inspect_environment() -> dict[str, object]:
             "bertalign_root": str(vendor_root),
             "exists": vendor_root.exists(),
         },
-        "core_modules": [_module_status(name) for name in core_modules],
-        "optional_align_modules": [_module_status(name) for name in optional_align_modules],
-        "local_align_dependencies_ready": local_align_dependencies_ready,
-        "local_model_candidates": model_candidates,
-        "local_model_ready": local_model_ready,
-        "preferred_local_model": preferred_local_model,
+        "core_modules": core,
+        "offline_ready": ready,
+        "optional_align_modules": optional,
+        "local_align_dependencies_ready": dependencies,
+        "local_model_candidates": candidates,
+        "local_model_ready": bool(preferred),
+        "preferred_local_model": preferred,
         "torch": torch_status,
-        "hf_token_present": hf_token_present,
-        "recommended_backend": recommended_backend,
-        "recommended_model_name": recommended_model_name,
-        "recommended_device": recommended_device,
+        "hf_token_present": bool(os.environ.get("HF_TOKEN")),
+        "recommended_backend": backend,
+        "recommended_model_name": model,
+        "recommended_device": device,
         "proxy_env": {
-            key: os.environ.get(key)
+            key: True
             for key in ("HF_ENDPOINT", "HTTP_PROXY", "HTTPS_PROXY", "http_proxy", "https_proxy")
             if os.environ.get(key)
         },
@@ -157,24 +133,14 @@ def main() -> None:
         action="store_true",
         help="Emit machine-readable JSON only.",
     )
+    checks = parser.add_mutually_exclusive_group()
+    checks.add_argument("--core-only", action="store_true", help="Skip Torch, CUDA and local model checks.")
+    checks.add_argument("--model-path", type=Path, help="Inspect a local LaBSE folder without loading it.")
     args = parser.parse_args()
-
-    report = inspect_environment()
-    if args.json:
-        print(json.dumps(report, ensure_ascii=False, indent=2))
-        return
-
+    report = inspect_environment(core_only=args.core_only, model_path=args.model_path)
     print(json.dumps(report, ensure_ascii=False, indent=2))
-    if report["recommended_backend"] == "inspection_only":
-        print(
-            "Recommendation: inspection APIs are available, but no alignment backend is fully ready. "
-            "Configure HF_TOKEN or install local alignment dependencies before running Bertalign."
-        )
-    elif report["recommended_backend"] == "local_model_missing":
-        print(
-            "Recommendation: local alignment dependencies exist, but no ready local SentenceTransformer model "
-            "path was found. Prefer an explicit local model path or switch to hf_inference."
-        )
+    if not args.json and not report["offline_ready"]:
+        print("Offline alignment requires Python 3.12+, ebooklib, lxml and pysbd.")
 
 
 if __name__ == "__main__":

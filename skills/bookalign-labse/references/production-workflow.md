@@ -1,176 +1,96 @@
-# Bookalign Production Workflow
+# Build and review a bilingual EPUB
 
-## Purpose
+Run commands from a work directory. Replace `SKILL` with the absolute path to this installed skill. Use the same book files and language codes throughout. Choose new paths for plans, drafts and reviewed editions.
 
-Use this guide when the task is no longer "inspect a few chapters" but "produce a reviewable and traceable bilingual EPUB with persisted artifacts".
+## Plan chapter slices
 
-The production path in this skill is intentionally staged. Do not collapse it into one opaque whole-book alignment step unless the user explicitly accepts the risk.
-
-Important current constraint:
-
-- `slice_plan_json` is required for new production alignment runs
-- the previous implicit chapter-by-index fallback has been removed
-- if you do not have a trustworthy slice plan yet, stop and inspect instead of running production
-- `slice_plan_json` only expresses clean chapter slices; it is not expressive enough for every mixed-chapter case
-
-## Official High-Level Entry Point
-
-Prefer:
-
-```bash
-<python-entry> <skill-root>/scripts/build_bilingual_epub.py \
-  --source-epub /path/source.epub \
-  --target-epub /path/target.epub \
-  --artifacts-dir /path/artifacts \
-  --source-lang ja \
-  --target-lang zh \
-  --slice-plan-json /path/slice_plan.json
+```sh
+python SKILL/plan.py original.epub translation.epub --source-lang ja --target-lang zh --output slices.json --extract-dir extracts
 ```
 
-This script persists:
+The summary counts jobs, flagged pairs and unmatched chapters. Inspect the corresponding rows in `slices.json`. Check `possible_paratext` and `uneven_paragraph_counts` near volume changes, a translator's introduction or an appendix. `heuristic_score` ranks matches. It cannot verify their meaning. See [drift checks](workflow.md) for small targeted samples.
 
-- source extraction JSON
-- target extraction JSON
-- slice manifest JSON
-- alignment JSON
-- alignment report JSON
-- review HTML
-- final bilingual EPUB
+Keep both inventory IDs from the generated plan. Edit `jobs` in reading order and resolve `unmatched` entries at the indicated `before_job` positions. Only `jobs` controls execution. The build checks both inventories again. Use `--keep-unmatched` when the skipped chapters are known extras to retain.
 
-The script builds on the existing source-layout EPUB builder instead of replacing it with a new format.
-
-## Recommended Workflow
-
-1. Ask the user to confirm `<python-entry>`, `<skill-root>`, model path, remote-inference policy, and artifacts directory.
-2. Run `<python-entry> <skill-root>/scripts/check_environment.py --json`.
-3. Extract both books.
-4. Inspect chapter lists and spine documents.
-5. Compare chapter listings against sampled `sentence_segments` and visible headings.
-6. Detect mixed-content chapters and chapter drift.
-7. Create a chapter-slice plan only for clean slices.
-8. Align each clean slice.
-9. Review diagnostics and the generated review HTML.
-10. Build the final EPUB.
-
-## Important Service APIs for Production
-
-Use these before alignment:
-
-- `service.preview_spine_documents(extraction)`
-- `service.preview_document_raw(extraction, spine_idx)`
-- `service.preview_document_rendered(extraction, spine_idx, mode="html"|"markdown")`
-- `service.locate_heading_boundaries(extraction, chapter_id)`
-- `service.detect_mixed_content_chapters(extraction)`
-- `service.slice_chapter(extraction, chapter_id, start_para, end_para, ...)`
-- `service.split_chapter_by_heading(extraction, chapter_id, headings=[...])`
-- `service.split_chapter_by_predicate(extraction, chapter_id, rule=...)`
-- `service.exclude_note_like_segments(extraction, chapter_id, ...)`
-
-Use these after alignment:
-
-- `service.sample_alignment_pairs(alignment)`
-- `service.find_alignment_outliers(alignment)`
-- `service.group_unmatched_by_region(alignment)`
-- `service.compare_alignment_density(alignment)`
-- `service.export_review_html(alignment, output_path)`
-- `service.build_bilingual_epub_from_alignment(...)`
-- `service.build_bilingual_epub_from_alignment_artifact(...)`
-
-## Slice Plan Schema
-
-The production script accepts a JSON file with either `jobs` or `pairs`.
-
-Preferred shape:
+An example fragment of `jobs` for an extra preface and a split chapter follows.
 
 ```json
-{
-  "jobs": [
-    {
-      "job_id": "body-001",
-      "granularity": "sentence",
-      "source": {
-        "chapter_id": "chapter-001",
-        "start_para": 0,
-        "end_para": 120,
-        "exclude_note_like": false,
-        "include_retained": true
-      },
-      "target": {
-        "chapter_id": "chapter-004",
-        "start_para": 8,
-        "end_para": 132,
-        "exclude_note_like": true,
-        "include_retained": true
-      }
-    }
-  ]
-}
+[
+  {
+    "job_id": "preface",
+    "granularity": "paragraph",
+    "target": {"chapter_id": "preface"},
+    "retain_reason": "translator_preface"
+  },
+  {
+    "job_id": "first",
+    "granularity": "paragraph",
+    "source": {"chapter_id": "chapter-1", "start_para": 0, "end_para": 25},
+    "target": {"chapter_id": "chapter-1a"}
+  },
+  {
+    "job_id": "second",
+    "granularity": "paragraph",
+    "source": {"chapter_id": "chapter-1", "start_para": 26},
+    "target": {"chapter_id": "chapter-1b"}
+  }
+]
 ```
 
-Field semantics:
+- Use IDs from the corresponding extraction. Paragraph bounds are zero-based and inclusive. Omitting both selects a whole chapter. Keep job IDs unique. Overlapping and reversed slices are invalid.
+- A one-sided job requires `retain_reason`. Use `exclude_note_like: true` on one side to keep its note-like segments outside the aligner. Keep `include_retained` at its default of true for accompanying material.
+- If the edition, extraction settings or chapter IDs changed, regenerate the plan. Recheck any custom splits. For a deliberate partial preview, include only the selected jobs and pass `--allow-partial` to the build.
+- To check your edits before loading a model, call `slices.inspect_slice_plan(source, target, plan)` with `BookExtraction` objects. The high-level build checks again after alignment.
 
-- `chapter_id`: chapter id from `service.list_book_chapters(...)`
-- `start_para`, `end_para`: inclusive paragraph bounds
-- `exclude_note_like`: remove note-like segments from the aligned slice
-- `include_retained`: keep non-alignable segments as retained artifacts for builder/review use
-- `granularity`: currently prefer `sentence`
+## Build locally
 
-Boundary note:
-
-- this schema assumes each job can be described as one `chapter_id` plus monotonic paragraph bounds
-- if a single `chapter_id` contains multiple body regions, note blocks, or paragraph-index resets, this schema is not a safe representation
-- for those cases, inspect the spine documents first and either split earlier with service helpers or construct a reviewed `AlignmentResult` manually outside the production shortcut
-
-Use `jobs` when you want explicit slice identities and independent ranges. Use `pairs` only for a simpler compatibility form.
-
-Execution rule:
-
-- do not omit the slice plan and expect the script to infer chapter pairing
-- whole-book positional pairing is no longer performed by default
-
-## Builder Controls
-
-The production script and service builder wrapper expose:
-
-- `builder_mode`: `simple` or `source_layout`
-- `writeback_mode`: `paragraph` or `inline`
-- `layout_direction`: `horizontal` or `source`
-- `include_note_appendix`: keep or drop retained target notes
-- `include_extra_target_appendix`: keep or drop other retained target appendix content
-
-Default production recommendation:
-
-- `builder_mode="source_layout"`
-- `writeback_mode="paragraph"`
-- `layout_direction="horizontal"`
-- Chinese target paragraphs are indented by default with two leading spaces at writeback time
-
-## Artifact Layout
-
-Recommended layout:
-
-```text
-artifacts/
-├── source_extraction.json
-├── target_extraction.json
-├── slice_manifest.json
-├── alignment.json
-├── alignment_report.json
-├── review.html
-└── bilingual.epub
+```sh
+python SKILL/scripts/build_bilingual_epub.py --source-epub original.epub --target-epub translation.epub --source-lang ja --target-lang zh --slice-plan-json slices.json --aligner length-rules --artifacts-dir draft --compact
 ```
 
-Keep these artifacts. They are useful for:
+`length` uses paragraph lengths, `length-rules` adds structure and punctuation, and `length-anchors` also uses rare shared words or characters. All three use the CPU. Compare on the same slices before adopting lexical anchors for a new language pair.
 
-- resumable work
-- human review
-- comparing slice strategies
-- builder-only reruns without re-running alignment
+For LaBSE, prepare an explicit local model and dependencies as described in [tooling](tooling.md). Choose `--aligner bertalign --model-backend local --model-name /path/to/LaBSE --device cpu` or a verified CUDA device. To place translations inline, generate a separate plan with `--granularity sentence`, then build with Bertalign and `--writeback-mode inline`.
 
-## Practical Notes
+The default `source_layout` builder writes translations beneath the original paragraphs and keeps notes and extra translated material in appendices. `--layout-direction source` retains the source reading direction. `--builder-mode simple` creates a separate paired-text layout. Check retained material before distributing a simple edition. For troubleshooting use `--emit-translation-metadata`.
 
-- If chapter numbering drifts, rely on visible headings and paragraph slices, not just chapter labels.
-- If a chapter contains mixed body text, notes, or TOC residue, split it before alignment.
-- If alignment looks suspicious, inspect outliers and unmatched-region grouping before rebuilding.
-- If the final EPUB layout looks wrong, rerun the builder from saved artifacts before recomputing alignment.
-- The current chapter matcher is intentionally lightweight; use it to generate suggestions, not as an authoritative execution plan.
+## Read the outputs
+
+| Artifact | Purpose |
+| --- | --- |
+| `alignment_report.json` | Counts, score kind, coverage and local review summary |
+| `epub_audit.json` | Local link and ID issues in the output |
+| `slice_manifest.json` | Jobs, retained extras and inventory gaps, or the reused alignment path |
+| `review_queue.json` | Ranked windows and candidate paths, without book text |
+| `review_queue.html` | Offline editor containing excerpts |
+| `review.html` | Legacy static diagnostics and sample pairs |
+| `source_extraction.json`, `target_extraction.json`, `alignment.json` | Private working data for inspection and rebuilding |
+| `bilingual.epub`, `preview.epub` | Complete build or explicitly allowed partial preview |
+
+If `review.available` is false, inspect its reason. For example, split a cross-chapter pair into separate jobs before retrying. Do not infer a clean review from a missing queue. A nonempty `epub_issues` requires investigation even if the build returned success.
+
+## Read a bounded excerpt
+
+```sh
+python SKILL/scripts/inspect_review.py draft/alignment.json draft/review_queue.json --limit 3 --max-chars 0
+python SKILL/scripts/inspect_review.py draft/alignment.json draft/review_queue.json --offset 0 --limit 1 --max-chars 1200
+```
+
+Use `--window` with a returned ID to revisit a window. At most five windows are shown at once. The text budget is shared among source and target segments per window. A truncated or unusually large window may show metadata alone. Inspect the local page before deciding in such cases. Candidate zero is the current path. In `1:2 1:0` one original unit maps to two translated units and the next has no translation.
+
+## Apply human decisions and rebuild
+
+Open `draft/review_queue.html` locally. Export confirmed changes as `edits.json`. A page can re-import earlier choices for the same alignment. Rebuild with exactly one of `--alignment-json-input` and `--slice-plan-json`.
+
+```sh
+python SKILL/corrections.py draft/alignment.json edits.json --output reviewed.json
+python SKILL/scripts/build_bilingual_epub.py --source-epub original.epub --target-epub translation.epub --source-lang ja --target-lang zh --alignment-json-input reviewed.json --artifacts-dir final --compact
+```
+
+The patch must match the original bytes, windows and paths. It can regroup existing units. It cannot replace text. Confirmed windows become locked and later reviews skip them. To undo, return to the earlier JSON and omit the unwanted choices. Check coverage and local links again.
+
+## Optional decision review
+
+Regenerate a queue with `python SKILL/review.py draft/alignment.json --output local.json --html local.html`. This runs offline. Use `--dm replay --cache-dir decisions` for existing cached responses. Cache misses remain unresolved.
+
+Only when the user has approved sharing selected passages with TypeSafe and a spending cap, use `--dm jev` with `TYPESAFE_API_KEY` in the environment and explicit `--max-requests`, `--max-input-tokens` and `--max-usd`. These limits apply to one invocation. Do not loop to bypass them. The conservative token reserve can stop a run early. Record `usage`. Treat suggested links and paths as advice and leave conflicts open. A DM response never changes the alignment by itself.

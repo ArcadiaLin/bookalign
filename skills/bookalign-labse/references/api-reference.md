@@ -116,7 +116,10 @@ Use:
 - `service.py` for browsing, chapter matching, alignment, diagnostics, reports, rules, and artifact IO.
 - `production.py` for high-level multi-artifact production workflows.
 - `api.py` for extraction primitives and direct chapter record access.
-- `align/bertalign_adapter.py` for model/backend selection.
+- `align/length.py` for offline paragraph alignment with `LengthAligner.from_name("length-rules")`.
+- `align/bertalign_adapter.py` for optional model/backend selection.
+- `plan.propose_plan` for structured chapter jobs and `slices.inspect_slice_plan` for both inventories.
+- `review.write_review_artifacts` for the local queue and `corrections.apply_file` for confirmed edits.
 - `extraction_json.py` and `alignment_json.py` for direct serialization helpers.
 - `pipeline.py` only when you need chapter matching internals or sentence-chapter extraction.
 
@@ -134,7 +137,7 @@ Prefer the standard scripts for deterministic checks:
 - `scripts/smoke_test.py`
 - `scripts/epub_debug_report.py`
 
-Before using them, ask the user to confirm `<python-entry>`, `<skill-root>`, local model path, and whether remote inference is allowed.
+Use the existing environment and [runtime checks](tooling.md). Keep inference local unless remote use is explicitly authorized.
 
 Prefer these service APIs in new workflows:
 
@@ -500,7 +503,7 @@ Return paginated aligned pairs with:
 Notes:
 
 - `score` is not a calibrated semantic confidence score.
-- the current adapter path commonly returns a placeholder value of `1.0`.
+- Bertalign commonly returns a placeholder value of `1.0`. CPU engines use `score_kind="path_margin"` to identify a difference in path costs. Locked edits may have zero score.
 - rely on `inspect_alignment`, unmatched-segment inspection, text review, and warning inspection instead.
 
 #### `get_unmatched_segments(alignment, side="source")`
@@ -525,7 +528,7 @@ Top-level fields:
 
 Use when:
 
-- the agent should inspect all leftover source-only and target-only content after one alignment round
+- a task explicitly needs every leftover source-only and target-only block after one alignment round
 - the next step depends on deciding whether to realign, reslice, or leave a region unmatched
 
 #### `get_alignment_block_text(alignment, pair_id)`
@@ -753,7 +756,7 @@ Language aliases normalize several Chinese variants to `zh`.
 
 Backend guidance:
 
-- when a ready local model path exists, prefer a direct user-confirmed local path such as `<local-labse-model-path>` over a registry identifier like `sentence-transformers/LaBSE`.
+- when a ready local model path exists, prefer a verified local path such as `<local-labse-model-path>` over a registry identifier like `sentence-transformers/LaBSE`.
 - use `scripts/check_environment.py --json` to choose `model_backend`, `model_name`, and `device` together.
 
 ### `aligner.align(src_texts, tgt_texts)`
@@ -829,7 +832,7 @@ Supported `chapter_match_mode`:
 
 Notes:
 
-- `structured` chapter filtering is no longer part of the current execution path.
+- The legacy wrapper exposes raw suggestions. `plan.propose_plan` uses `chapters.match_extracted_chapters` for structured matching.
 - chapter matching is intentionally lightweight and should be treated as a suggestion mechanism.
 - use explicit `slice_plan` production jobs for final runs.
 
