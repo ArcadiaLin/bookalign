@@ -9,6 +9,7 @@ from bookalign.epub.audit import audit_epub
 from bookalign.epub.builder import build_bilingual_epub, build_bilingual_epub_on_source_layout
 from bookalign.epub.reader import get_spine_documents, read_epub
 from tests.test_builder import _book
+from tests.test_pipeline import _book as _multi_book
 
 
 def test_audit_distinguishes_local_ambiguous_and_broken_links(tmp_path):
@@ -75,6 +76,49 @@ def test_split_paragraph_image_note_occurs_once_and_returns_to_correct_doc(mode,
     html = get_spine_documents(read_epub(out))[0][1].get_content().decode()
     assert html.count('id="bookalign-note-ref-0001"') == 1
     assert html.index("天空") < html.index('id="bookalign-note-ref-0001"') < html.index("真蓝")
+
+
+@pytest.mark.parametrize("mode", ["paragraph", "inline", "simple"])
+def test_leading_addition_stays_in_its_slice_when_two_chapters_share_a_translation(mode, tmp_path):
+    src = _multi_book("S", "ja", [("上", "<p>本日。</p>"), ("下", "<p>明日。</p>")])
+    tgt = _book("T", "zh", "合章", "<p>今天。</p><p>另补。</p><p>下篇引言。</p><p>明天。</p>")
+    s = [r.segment for r in extract_book(src, language="ja").sentence_segments]
+    t = [r.segment for r in extract_book(tgt, language="zh").sentence_segments]
+    result = AlignmentResult([
+        AlignedPair(s[:1], t[:1], 1, job_id="first"),
+        AlignedPair([], t[1:2], 1, job_id="standalone"),
+        AlignedPair([], t[2:3], 1, job_id="second"),
+        AlignedPair(s[1:], t[3:], 1, job_id="second"),
+    ], "ja", "zh", "sentence")
+    path = tmp_path / "slices.epub"
+    if mode == "simple":
+        build_bilingual_epub(result, src, tgt, path)
+    else:
+        build_bilingual_epub_on_source_layout(result, src, tgt, path, writeback_mode=mode)
+    pages = ["".join(etree.fromstring(doc.get_content()).itertext())
+             for _, doc in get_spine_documents(read_epub(path))]
+    assert "下篇引言。" not in pages[0]
+    assert pages[1].index("下篇引言。") < pages[1].index("明天。")
+    assert "另补。" in pages[2]
+    assert all("".join(pages).count(seg.text) == 1 for seg in s + t)
+    assert audit_epub(path)["issues"] == []
+
+
+def test_simple_builder_includes_both_sides_of_explicitly_retained_chapters(tmp_path):
+    source = _book("S", "ja", "序", "<p>原著者序。</p><p>本日。</p>")
+    target = _book("T", "zh", "跋", "<p>今天。</p><p>译后记。海边。</p>")
+    s = [r.segment for r in extract_book(source, language="ja").sentence_segments]
+    t = [r.segment for r in extract_book(target, language="zh").sentence_segments]
+    result = AlignmentResult(
+        [AlignedPair(s[1:], t[:1], 1)], "ja", "zh", "sentence",
+        retained_source_segments=s[:1], retained_target_segments=t[1:],
+    )
+    path = tmp_path / "simple.epub"
+    build_bilingual_epub(result, source, target, path)
+    docs = get_spine_documents(read_epub(path))
+    text = "".join("".join(etree.fromstring(doc.get_content()).itertext()) for _, doc in docs)
+    assert all(text.count(segment.text) == 1 for segment in s + t)
+    assert audit_epub(path)["issues"] == []
 
 
 def test_local_footnote_ids_can_repeat_across_target_documents(tmp_path):

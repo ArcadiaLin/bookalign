@@ -101,6 +101,7 @@ def test_align_books_extracts_and_aligns_chapters_in_order():
     assert len(result.pairs) == 3
     assert result.pairs[0].source[0].chapter_idx == 0
     assert result.pairs[-1].source[0].chapter_idx == 1
+    assert [p.job_id for p in result.pairs] == ['auto-0-0', 'auto-0-0', 'auto-1-1']
 
 
 def _paragraphs(count: int, prefix: str) -> str:
@@ -572,7 +573,8 @@ def test_run_bilingual_epub_pipeline_with_real_kinkaku_books_uses_matched_body_c
 
     built = read_epub(output_path)
     docs = get_spine_documents(built)
-    assert len(docs) == 10
+    assert len([doc for _, doc in docs if doc.get_name().startswith('chapters/chapter_')]) == 10
+    assert len(docs) == 10 + bool(result.retained_source_segments) + bool(result.retained_target_segments)
     first_doc_html = docs[0][1].get_content().decode('utf-8')
     assert '幼時から父は、私によく、金閣＊一のことを語った。' in first_doc_html
     assert '打小时候起，父亲就常常跟我讲金阁的故事。' in first_doc_html

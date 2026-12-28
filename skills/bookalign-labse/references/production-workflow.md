@@ -52,7 +52,7 @@ python SKILL/scripts/build_bilingual_epub.py --source-epub original.epub --targe
 
 For LaBSE, prepare an explicit local model and dependencies as described in [tooling](tooling.md). Choose `--aligner bertalign --model-backend local --model-name /path/to/LaBSE --device cpu` or a verified CUDA device. To place translations inline, generate a separate plan with `--granularity sentence`, then build with Bertalign and `--writeback-mode inline`.
 
-The default `source_layout` builder writes translations beneath the original paragraphs and keeps notes and extra translated material in appendices. `--layout-direction source` retains the source reading direction. `--builder-mode simple` creates a separate paired-text layout. Check retained material before distributing a simple edition. For troubleshooting use `--emit-translation-metadata`.
+The default `source_layout` builder writes translations beneath the original paragraphs and keeps notes and extra translated material in appendices. `--layout-direction source` retains the source reading direction. `--builder-mode simple` creates a paired-text layout with plain-text appendices for retained source and target content. Use the source layout to preserve footnote links. For troubleshooting use `--emit-translation-metadata`.
 
 ## Read the outputs
 

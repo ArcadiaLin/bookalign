@@ -73,7 +73,10 @@ def align_extracted_chapters(
                 target_lang=target_lang,
                 aligner=engine,
             )
-        pairs.extend(chapter_result.pairs)
+        # Automatic matches need the same boundary protection as explicit
+        # slices, including a leading translation-only step in a new chapter.
+        job_id = f'auto-{chapter_match.source_chapter.spine_idx}-{chapter_match.target_chapter.spine_idx}'
+        pairs.extend(replace(pair, job_id=job_id) for pair in chapter_result.pairs)
 
     return AlignmentResult(
         pairs=pairs,

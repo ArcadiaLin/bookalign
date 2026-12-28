@@ -254,14 +254,21 @@ def build_bilingual_epub(
     source_docs = {spine_idx: doc for spine_idx, doc in get_spine_documents(source_book)}
     target_docs = {spine_idx: doc for spine_idx, doc in get_spine_documents(target_book)}
     pairs_by_chapter: dict[int, list[AlignedPair]] = defaultdict(list)
-    # A translation-only step lives between its source neighbours, even
-    # when a preface has shifted all the target spine indices.
-    chapter_idx = next((p.source[0].chapter_idx for p in alignment.pairs if p.source), None)
+    # A leading addition belongs to the first source chapter of its own
+    # job. Distinct source chapters can share one translated document.
+    chapters = {}
+    extra_target = list(alignment.retained_target_segments)
     for pair in alignment.pairs:
         if pair.source:
-            chapter_idx = pair.source[0].chapter_idx
+            chapters.setdefault(pair.job_id, pair.source[0].chapter_idx)
+    for pair in alignment.pairs:
+        if pair.source:
+            chapters[pair.job_id] = pair.source[0].chapter_idx
+        chapter_idx = chapters.get(pair.job_id)
         if chapter_idx is not None:
             pairs_by_chapter[chapter_idx].append(pair)
+        elif pair.job_id:
+            extra_target.extend(pair.target)
         elif pair.target:
             pairs_by_chapter[pair.target[0].chapter_idx].append(pair)
 
@@ -287,6 +294,25 @@ def build_bilingual_epub(
         chapter_item.add_item(css_item)
         out_book.add_item(chapter_item)
         chapter_items.append(chapter_item)
+
+    # The paired-text layout does not inherit the source spine. Carry both
+    # retained inventories as plain text so omitted jobs cannot disappear.
+    for side, title, lang, segments in (
+        ('source', '原文附录', alignment.source_lang, alignment.retained_source_segments),
+        ('target', '译文附录', alignment.target_lang, extra_target),
+    ):
+        if not segments:
+            continue
+        paragraphs = defaultdict(list)
+        for segment in _sorted_segments(segments):
+            paragraphs[_paragraph_anchor_key(segment)].append(segment.text)
+        appendix = epub.EpubHtml(title=title, file_name=f'chapters/retained_{side}.xhtml', lang=lang)
+        appendix.set_content(f'<h1>{title}</h1>' + ''.join(
+            f'<p>{html.escape(_target_joiner(lang).join(parts))}</p>' for parts in paragraphs.values()
+        ))
+        appendix.add_item(css_item)
+        out_book.add_item(appendix)
+        chapter_items.append(appendix)
 
     out_book.toc = tuple(chapter_items)
     out_book.spine = ['nav', *chapter_items]
@@ -408,7 +434,7 @@ def _resolve_source_layout_strategy(config: SourceLayoutBuilderConfig):
 
 
 def _anchored_pairs(alignment: AlignmentResult):
-    """Attach additions to the preceding anchor in the same translated chapter.
+    """Attach additions within the same explicit job and translated chapter.
 
     Leading additions go to that chapter's first anchor. Entirely unanchored
     chapters and standalone notes are rendered in the appendices instead.
@@ -418,12 +444,12 @@ def _anchored_pairs(alignment: AlignmentResult):
     for index, pair in enumerate(alignment.pairs):
         if pair.source:
             for segment in pair.target:
-                first.setdefault(segment.chapter_idx, index)
+                first.setdefault((pair.job_id, segment.chapter_idx), index)
     targets = defaultdict(list)
     last = {}
     for index, pair in enumerate(alignment.pairs):
         for segment in pair.target:
-            chapter = segment.chapter_idx
+            chapter = (pair.job_id, segment.chapter_idx)
             if pair.source:
                 last[chapter] = index
             elif chapter not in first or _standalone_note(segment):
@@ -550,12 +576,12 @@ def _collect_retained_target_blocks(
             continue
         seen.add(key)
         retained.append(segment)
-    anchored_chapters = {s.chapter_idx for p in alignment.pairs if p.source for s in p.target}
+    anchored_chapters = {(p.job_id, s.chapter_idx) for p in alignment.pairs if p.source for s in p.target}
     for pair in alignment.pairs:
         if pair.source:
             continue
         for segment in pair.target:
-            if segment.chapter_idx in anchored_chapters and not _standalone_note(segment):
+            if (pair.job_id, segment.chapter_idx) in anchored_chapters and not _standalone_note(segment):
                 continue
             if _is_note_segment(segment) != include_notes:
                 continue
@@ -569,7 +595,7 @@ def _collect_retained_target_blocks(
                 continue
             seen.add(key)
             retained.append(segment)
-    return retained
+    return _sorted_segments(retained)
 
 
 def _is_note_segment(segment: Segment) -> bool:
