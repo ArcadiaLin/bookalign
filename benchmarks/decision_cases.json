@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "ja-market", "language": "ja", "category": "balanced-shift",
+      "source": ["朝市は川のそばだ。", "大根はもう売り切れた。", "蜜柑を一袋買った。", "籠はずいぶん重い。", "帰りに薬局へ寄った。", "家に着いたのは九時だ。"],
+      "target": ["早市开在河边。", "我买了一袋橘子。", "篮子沉甸甸的。", "回去时顺路去了趟药房。", "店员刚刚上班。", "到家时已经九点了。"],
+      "draft": "1:1 1:1 1:1 1:1 1:1 1:1", "gold": ["1:1 1:0 1:1 1:1 1:1 0:1 1:1"]
+    },
+    {
+      "id": "en-album", "language": "en", "category": "clean",
+      "source": ["The photograph had no date.", "Aunt May said it was spring.", "I could see snow on the steps.", "She laughed.", "It snowed in April that year.", "She turned the page."],
+      "target": ["照片上没标日期。", "梅姨说那时是春天。", "我看见台阶上有积雪。", "她笑了。", "那年四月下过雪。", "她翻过一页。"],
+      "draft": "1:1 1:1 1:1 1:1 1:1 1:1", "gold": ["1:1 1:1 1:1 1:1 1:1 1:1"]
+    },
+    {
+      "id": "ja-paint", "language": "ja", "category": "merge",
+      "source": ["教室には私たちしかいない。", "朋子は筆を洗った。", "それから窓を開けた。", "絵の具の匂いが消えた。", "校庭で犬が吠えた。"],
+      "target": ["教室里只有我们俩。", "朋子洗干净画笔，又把窗户打开了。", "颜料的味道散了。", "操场上传来狗叫声。"],
+      "draft": "1:1 1:1 2:1 1:1", "gold": ["1:1 2:1 1:1 1:1"]
+    },
+    {
+      "id": "en-signal", "language": "en", "category": "split",
+      "source": ["We waited for the signal.", "When the green light came on, Sam lifted the barrier.", "Two buses passed.", "Then it went dark again."],
+      "target": ["我们等着信号。", "绿灯亮了。", "萨姆抬起了栏杆。", "两辆公交车驶过。", "接着灯又灭了。"],
+      "draft": "1:1 1:2 1:1 1:1", "gold": ["1:1 1:2 1:1 1:1"]
+    },
+    {
+      "id": "en-port", "language": "en", "category": "balanced-shift",
+      "source": ["Nobody met us at the pier.", "A gull landed nearby.", "It pecked at my bag.", "Dad waved his hat.", "The bird flew off.", "We found a taxi."],
+      "target": ["码头上没有人来接我们。", "天还没亮。", "一只海鸥落在近旁。", "它啄起了我的包。", "爸爸挥了挥帽子。", "我们找到了出租车。"],
+      "draft": "1:1 1:1 1:1 1:1 1:1 1:1", "gold": ["1:1 0:1 1:1 1:1 1:1 1:0 1:1"]
+    },
+    {
+      "id": "ja-letter", "language": "ja", "category": "omission",
+      "source": ["封筒を裏返した。", "差出人の名前はない。", "切手は去年の記念切手だ。", "中には地図が一枚。", "港に丸がついていた。"],
+      "target": ["我把信封翻过来。", "没有寄信人的名字。", "里面只有一张地图。", "港口的位置画了个圆圈。"],
+      "draft": "1:1 1:1 1:0 1:1 1:1", "gold": ["1:1 1:1 1:0 1:1 1:1"]
+    },
+    {
+      "id": "en-violin", "language": "en", "category": "split",
+      "source": ["I opened the case.", "There was a violin inside, but the bow was missing.", "A slip of paper lay under the violin.", "It said nothing but my initials."],
+      "target": ["我打开了盒子。", "里面有一把小提琴。", "琴弓却不见了。", "琴下压着一张纸条。", "上面只有我名字的首字母。"],
+      "draft": "1:1 1:1 1:2 1:1", "gold": ["1:1 1:2 1:1 1:1"]
+    },
+    {
+      "id": "ja-queue", "language": "ja", "category": "clean",
+      "source": ["「次の方」", "「私ですか」", "「いえ、その後ろの方」", "「僕ですか」", "「そう、あなたです」", "少年は前に出た。"],
+      "target": ["“下一位。”", "“是我吗？”", "“不，您后面那位。”", "“我吗？”", "“对，就是你。”", "少年走上前去。"],
+      "draft": "1:1 1:1 1:1 1:1 1:1 1:1", "gold": ["1:1 1:1 1:1 1:1 1:1 1:1"]
+    },
+    {
+      "id": "ja-umbrella", "language": "ja", "category": "dialogue",
+      "source": ["「それは誰の傘？」", "「僕のだよ」", "「青いのも？」", "「そっちは妹の」", "二人は傘を取り替えた。"],
+      "target": ["“那是谁的伞？”", "“我的。”“蓝的那把也是？”", "“那把是我妹妹的。”", "两个人换了换伞。"],
+      "draft": "1:1 1:1 2:1 1:1", "gold": ["1:1 2:1 1:1 1:1"]
+    },
+    {
+      "id": "en-mill", "language": "en", "category": "insertion",
+      "source": ["The path ran east.", "We passed a watermill.", "Only the wheel was left.", "Grass grew through its spokes."],
+      "target": ["小路一直向东。", "我们经过一座水磨坊。", "译注：这里指旧城东边的磨坊。", "只剩下一个水轮。", "草从轮辐间钻了出来。"],
+      "draft": "1:1 1:1 0:1 1:1 1:1", "gold": ["1:1 1:1 0:1 1:1 1:1"]
+    },
+    {
+      "id": "en-stove", "language": "en", "category": "omission",
+      "source": ["I lit the stove.", "The match burnt my thumb.", "A kettle began to whistle.", "My son woke up.", "I carried him downstairs."],
+      "target": ["我点着了炉子。", "水壶叫了起来。", "儿子醒了。", "我抱他下了楼。"],
+      "draft": "1:1 1:1 1:0 1:1 1:1", "gold": ["1:1 1:0 1:1 1:1 1:1"]
+    },
+    {
+      "id": "ja-tea", "language": "ja", "category": "merge",
+      "source": ["祖母は湯を沸かした。", "茶碗を二つ並べた。", "両方に茶を注いだ。", "一つは仏壇に置いた。", "もう一つは私にくれた。"],
+      "target": ["祖母烧开了水。", "她摆好两只茶碗，分别倒上茶。", "一碗搁在佛龛前。", "另一碗递给了我。"],
+      "draft": "1:1 2:1 1:1 1:1", "gold": ["1:1 2:1 1:1 1:1"]
+    }
+  ]
+}

@@ -2,6 +2,8 @@
 
 从仓库根目录运行。默认只用基础依赖。命令中的 `uv run` 可换成已激活的 Python 3.12 环境。
 
+想先试决策模型，可[离线重放 Gemini Decision 1 实测](gemini_replay/README.md)。12 个原创片段含 6 个已知错位。单独筛查、逐段提问和筛查后追问有不同的请求数、Token 用量和拒答情况。
+
 ```sh
 uv run python -m bookalign.benchmark benchmarks/mini.json --engine index
 uv run python -m bookalign.benchmark benchmarks/mini.json --engine length
@@ -80,7 +82,7 @@ uv run python -m benchmarks.review_budget --suite benchmarks/mini.json --cache-d
 
 `oracle_reachable` 模式按实际复核顺序选窗。假设有正确选项就一定能选中，没有就保持原样。整章先固定一条最接近初始路径的参考答案，生成窗口和排序看不到答案。`--mode paths` 对比整条路径的可达性。`--shuffle-seed` 打乱同一批候选窗口以检查排序收益。`--max-bytes` 限制累积的请求 JSON 字节数，便于比较发送量。字节数不能换算成实际费用。
 
-指定 `--cache-dir` 即切换到 `cache_replay`。只有匹配到本地缓存、满足阈值的建议才参与内存中的模拟替换。缺少缓存时保留原路径。报告分别记录命中、修对、改错和最长漂移。两种模式都不发网络请求，也不写入对齐文件。
+指定 `--cache-dir` 即切换到 `cache_replay`。默认按 Jev 的格式查找，Gemini 缓存加 `--backend gemini`。只有匹配到本地缓存、满足阈值的建议才参与内存中的模拟替换。缺少缓存时保留原路径。报告分别记录命中、修对、改错和最长漂移。两种模式都不发网络请求，也不写入对齐文件。
 
 ### 2026-12-28 开发记录
 
