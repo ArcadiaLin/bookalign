@@ -1,361 +1,80 @@
-# BookAlign 技术路线
+# BookAlign 技术说明
 
-本文档说明 BookAlign 当前的实现方式、为什么仓库里同时保留 pipeline 和 skill 两条路径，以及当前推荐的技术路线。
+[README](README.md) 给出从两本 EPUB 到校订版的命令。这里记录程序如何决定一段文字去哪里、哪些结果可以复用，以及现有验证的边界。
 
-## 1. 当前推荐路线
+## 一次制作会留下什么
 
-BookAlign 现在有两条实际可用的运行路线：
+| 阶段 | 主要入口 | 可复用的结果 |
+| --- | --- | --- |
+| 读取两本书 | [api.py](bookalign/api.py) | 两份 `BookExtraction`，含文字及原书位置 |
+| 选章与切片 | [plan.py](bookalign/plan.py)、[slices.py](bookalign/slices.py) | 带版本指纹的 `slices.json` |
+| 分章对齐 | [pipeline.py](bookalign/pipeline.py)、[align/](bookalign/align/) | `alignment.json`，含配对顺序及单边内容 |
+| 本地筛查与可选 DM | [review.py](bookalign/review.py) | 不含书籍片段的窗口报告，可选含片段的 HTML |
+| 人工校对 | [corrections.py](bookalign/corrections.py) | 独立补丁和带锁定记录的新 JSON |
+| 回写与检查 | [builder.py](bookalign/epub/builder.py)、[audit.py](bookalign/epub/audit.py) | 双语 EPUB、两端覆盖和本地跳转报告 |
 
-1. `bookalign` CLI one-shot pipeline
-2. `skills/bookalign-labse` review-first workflow
+CLI 可以自动选章、使用计划或重建已有对齐。Skill 构建脚本要求明确提供计划或对齐文件，额外保存两侧抽取、切片清单、覆盖报告、校对队列和链接诊断。两条路径都可以离线制作段落初稿。
 
-当前推荐路线是第二条，也就是 skill-first。
+## 从原书定位到句段
 
-原因不是因为 CLI 失效了，而是因为真实 EPUB 的噪声远比“干净平行文本”复杂：
+[读取器](bookalign/epub/reader.py) 按 spine 顺序处理文档，跳过导航文档和非 XHTML 项。`Segment.chapter_idx` 表示原书 spine 位置。`ChapterInfo.chapter_idx` 是章节清单的连续下标，`spine_idx` 才是原文件位置。导航页和空文档会使两种编号不同。两本书的 spine 也互不通用。
 
-- front matter 会把正文章节整体推偏
-- `chapter_id` 和 sentence-level record 归属不一定稳定一致
-- 一个 visible chapter 里可能混进注释、评论、目录残留、年谱、附文
-- 有些书只能安全地按 slice 逐段对齐，而不能整章或整书一把跑完
+[抽取器](bookalign/epub/extractor.py) 使用 [filtered_preserve 规则](bookalign/epub/tag_filters.py)。每个可读块只遍历一次，得到原始 HTML、可读文字跨度、段落 CFI、跳转信息和分类依据。`align` 进入对齐，`retain` 单独保留。图片、公式和 ruby 注音等元素不充当正文。对结构复杂的输入，应对照原书检查过滤决定。
 
-所以当前技术路线已经从“单条 whole-book pipeline”转成：
+`extract_book` 默认同时生成段落和句子视图。句子包含所属段落、字符范围和独立 CFI。`granularity="paragraph", include_sentences=False` 可以省掉分句，此时句子清单为空，句子计数为 0。CLI 的 CPU 直跑、段落计划执行和纯段落 JSON 重建采用这条路径。自动对齐和覆盖检查共用同一批抽取对象。
 
-```text
-environment check
--> extraction
--> chapter / sentence consistency review
--> mixed-content inspection
--> explicit slice planning
--> local alignment per slice
--> unmatched-region review
--> final EPUB build
-```
+## 选章、过滤和双端核对
 
-CLI pipeline 仍然保留，主要面向：
+[章节匹配](bookalign/chapters.py) 用动态规划在两列有序文档中选择配对或跳过。代价考虑单元数量、书中相对位置、标题序号和附文特征。`structured` 是 CLI 默认。`raw` 保留更少的结构约束。Skill 的旧 `service.suggest_chapter_matches` 继续提供原有权重的建议，制作计划用两端共享的 `plan.py`。
 
-- 输入结构比较干净的书
-- 快速试跑
-- 生成初版 alignment JSON
-- builder-only 回归
+`chapter_id` 在一份抽取内唯一。它可以用来找记录，无法证明两版章节语义相同。前言、译者序、合章和拆章容易导致整体偏移。检查 `unmatched`、`possible_paratext`、`uneven_paragraph_counts` 和第一处正文开头。确认分章后编辑 `jobs`。
 
-## 2. 两条路径的职责边界
+- 任务使用唯一的 `job_id`。两侧各指定一章和可选的段落区间。段号从 0 开始，两端均包含。对齐范围必须按书中顺序前进。
+- 一侧有意保留的内容可以独立成任务，记录 `retain_reason`。`--keep-unmatched` 将未配对章节显式保留。`unmatched` 列表提供编辑提示，执行以 `jobs` 为准。
+- 新计划的 `source_inventory_id` 和 `target_inventory_id` 绑定语言、章节 ID、spine 位置、段落号与文字。它们不涵盖所有样式和资源文件。
+- `inspect_slice_plan` 在推理前查重叠、倒序、空切片和漏选正文。`inspect_alignment` 核对实际输出的两端单元，检查文本、可用 CFI、顺序、重复和句子缺口。自动对齐、执行计划及从 JSON 重建都核对覆盖。`--allow-partial` 只允许正文仍有缺口的预览。
+- `complete` 表示抽取出的正文都有去向。`paired_units`、`single_sided_units`、`retained_units` 分开计数。保留一整章可以满足覆盖要求，仍需检查该章是否应该配对。抽取前已漏掉的内容无法靠此检查发现。
 
-### CLI pipeline
+## 对齐器如何替换
 
-CLI 代表仓库里的直接编排路径，核心入口在：
+实现 [BaseAligner.align](bookalign/align/base.py)，接收两侧有序字符串，返回一列 `(原文索引列表, 译文索引列表, 分数)`。索引从 0 开始，每步在各自一侧连续，允许一侧为空。[align_segments](bookalign/align/aligner.py) 检查边界与顺序，将未报告的间隙补成单边步骤。对齐器无需处理 EPUB、CFI 或供应商无关的审查策略。
 
-- `bookalign/cli.py`
-- `bookalign/pipeline.py`
+`AlignedPair` 记录两侧原始 `Segment`、分数、任务 ID 和人工锁。`AlignmentResult` 记录语言、粒度、抽取模式、`score_kind`、`aligner_name`、有序路径和两侧保留清单。内置 CPU 对齐器只能处理段落。Bertalign 默认处理句子，显式切片也可提供段落单元。
 
-它当前仍然是 one-shot 逻辑：
+### 纯 CPU 段落方案
 
-```text
-source EPUB + target EPUB
--> filtered_preserve extraction
--> heuristic chapter matching
--> Bertalign alignment
--> EPUB build
-```
+[长度代价](bookalign/align/length.py) 使用切片内两种文字的字符长度比和双侧正态尾概率。动态规划考虑 `1:1`、`1:2`、`2:1`、`2:2`、`1:0`、`0:1`。搜索从对角线附近开始，最佳路径触及受限边缘时尝试扩大搜索带。超出单元格预算则提示拆分。带外路径可能更优。
 
-这里的章节匹配仍然存在，但应理解为启发式章节建议，而不是 production 级真值层。
+`length-rules` 额外使用数字、问号和译注标志。只有两版问句比例可比时才启用问号线索。`length-anchors` 还会提取[低频共有词或汉字](bookalign/align/anchors.py)，要求双向唯一最佳匹配，给包含这些锚点的步骤减小代价。它允许路径忽略误导性的同形词。英中书籍缺乏相同词形时收益有限。
 
-### Skill workflow
+`path_margin` 是在最终搜索带内禁止当前一步后，最佳替代路径多付出的代价。利用前向和反向代价，在每步起点之后的对角线上比较跨越该位置的其他边，无须为每一步重跑整章。缺少替代证据时记 0。这个值只能比较同一代价体系下的路径。
 
-推荐 workflow 在：
+### 语义对齐与兼容
 
-- `skills/bookalign-labse/SKILL.md`
-- `skills/bookalign-labse/references/workflow.md`
-- `skills/bookalign-labse/references/production-workflow.md`
+[Bertalign 适配器](bookalign/align/bertalign_adapter.py) 延迟加载本地依赖和多语模型，使用句向量及动态规划。CLI 默认设备为 CUDA。`--enable-local-realign` 是原有自动句级流程的局部重试选项，不能和切片计划、CPU 段落对齐或 JSON 重建组合。Skill 另保留显式 Hugging Face 推理适配。基础安装不需要这两种模型路径。
 
-这条路径显式强调：
+Bertalign 的固定 `1.0` 标为 `placeholder`，缺少类型的旧记录标为 `unknown`。两者均不用于判断路径代价差。人工改过的步骤可为 0 分并标记 `locked`。
 
-- 先问清解释器、模型路径、远程推理策略、artifacts 目录
-- 先做环境检查，再决定 backend
-- 先看章节，再信任 `chapter_id`
-- 先做一致性自检，再决定是否按 chapter 对齐
-- 只有 clean slice 才进入 production build
+## 用有限的语义判断找错
 
-这也是当前更符合真实书籍数据的工程路线。
+[规则](bookalign/align/windows.py) 在章节、任务和人工锁定边界内挑出低代价差、可疑拆合与单边内容。相邻疑点合并，长段平稳区域做独立抽检。窗口索引左闭右开，与计划的段落边界约定不同。候选包含当前路径，并在普通备选之外给删增路径留位。
 
-## 3. 核心数据模型
+[决策问题](bookalign/decisions.py) 提供三种粒度。`audit` 只问当前关系是否成立，多窗可共享一个请求。`links` 逐段选择译文范围，由本地程序重建单调路径并拒绝冲突。`paths` 选择整条路径。候选可能全部错误。程序对不确定、矛盾、无缓存和超预算分别记录原因，保留原路径。
 
-### `Segment`
+默认 `--dm off`。可注入一个 [DecisionBackend](bookalign/decisions.py)，由 [DecisionSession](bookalign/decision_session.py) 管理缓存、请求、Token 和费用。预算按一次运行计算。请求失败会停止后续远程调用。阈值是待验证的建议策略，未经小说人工样本校准。参数和成本见[决策复核说明](docs/decision-review.md)。
 
-定义位置：
+[离线校对页](bookalign/review_template.html) 用文本节点显示片段。导出的补丁绑定对齐文件字节指纹、窗口边界和原路径。应用时重算可编辑范围，验证两侧数量及顺序，拒绝重叠、跨任务和覆盖人工锁。结果另存为新文件。要恢复早期状态，请保留先前的 JSON 和补丁。
 
-- `bookalign/models/types.py`
+## 成书与链接
 
-`Segment` 是整个系统里的最小工作单元。它既是对齐输入，也是回写定位锚点。
+- CLI 和 Skill 的默认 `source_layout` 保留原书结构。段落回写以该配对最后一个原文段为锚点。译文新增段优先跟随同一任务、同一译文章节的上一处原文锚点。开头的增译用该范围内第一个锚点。没有可用锚点的整片进入附录。
+- `inline` 需要句级结果和可靠的句内定位。混合标签、异常换行和多层嵌套会增加回写风险。排查时可启用 `--emit-translation-metadata`。CLI 保留原有简洁标记，Skill 对中文译文额外应用样式和缩进。
+- 译注与其他译文附文分别写入附录。跨文档的同名脚注按原始文档作用域区分。引用和回跳使用输出文档间的相对路径。可用 `python -m bookalign.epub.audit` 独立扫描重复 ID、悬空目标和部分 XML 错误。发现问题时该命令返回非零状态。它不做完整 EPUB 规范校验。
+- `simple` 按配对重新生成文本版，原文和译文保留内容另建纯文本附录。低层 Python 函数 `run_bilingual_epub_pipeline` 为兼容旧调用仍默认 `simple`。需要原版式时显式传入 `builder_mode="source_layout"`。
 
-关键字段：
+## 升级、独立分发与验证
 
-- `text`: 当前句段或段落文本
-- `cfi`: 当前单元的 EPUB CFI
-- `paragraph_cfi`: 所属段落锚点
-- `chapter_idx / paragraph_idx / sentence_idx`: 结构位置
-- `raw_html`: 原始块级 HTML
-- `text_start / text_end`: 句子在段落中的字符范围
-- `has_jump_markup / jump_fragments / is_note_like`: 注释与超链接元数据
-- `alignment_role`: `align` 或 `retain`
-- `paratext_kind`: `body / toc / note_body / chapter_heading / frontmatter / backmatter / metadata / unknown`
-- `filter_reason`: 启发式判定原因
-
-### `AlignmentResult`
-
-`AlignmentResult` 是抽取与 builder 之间的稳定中间层。
-
-关键字段：
-
-- `pairs`: 对齐后的 `AlignedPair[]`
-- `source_lang / target_lang`
-- `granularity`
-- `extract_mode`
-- `retained_source_segments`
-- `retained_target_segments`
-
-现在它除了保存已对齐内容，还承担两类重要职责：
-
-- 保存未对齐的单边 pair，供后续 review
-- 作为 builder-only 调试输入，避免反复重跑模型
-
-## 4. EPUB 抽取
-
-相关模块：
-
-- `bookalign/epub/reader.py`
-- `bookalign/epub/tag_filters.py`
-- `bookalign/epub/extractor.py`
-- `bookalign/epub/cfi.py`
-- `bookalign/epub/sentence_splitter.py`
-
-当前抽取策略是 `filtered_preserve`。
-
-它不会把所有可见文本一股脑塞给对齐器，而是先做粗分类：
-
-- 正文：进入 `alignment_segments`
-- 目录、注释正文、章节标题、前后附文等：进入 `retained_segments`
-
-抽取阶段还会做几件关键事情：
-
-- 生成段落级和句子级 CFI
-- 保留原始 HTML 片段供 builder 尽量复原
-- 记录脚注引用、回跳链接和锚点信息
-- 为句子保留其在段落中的范围，方便 inline 模式重建
-
-## 5. 章节匹配已经不是唯一锚点
-
-这是当前路线里最重要的变化之一。
-
-早期可以把章节匹配理解成：
-
-```text
-抽章节 -> 章节对齐 -> 句子对齐
-```
-
-但现在不能再把 `chapter_id` 当作绝对稳定锚点。
-
-实际问题包括：
-
-- `list_book_chapters(...)` 看到的 chapter 和 sentence record 归属可能漂移
-- 一个 `chapter_id` 内可能并进多个正文部分
-- 段落索引在同一个 visible chapter bucket 内可能重置
-- front matter / chronology / note block 可能混进正文段
-
-因此当前推荐做法是：
-
-1. 先看 `list_book_chapters(...)`
-2. 再看 `get_chapter_preview(...)`
-3. 再看 `get_chapter_structure(...)`
-4. 再抽样 `sentence_segments`
-5. 只有这几个视图一致时，才让章节信息进入正式切片计划
-
-换句话说，章节匹配现在更像“候选建议层”，不是最终执行层。
-
-## 6. 对齐层
-
-正文对齐仍然由 Bertalign 路线负责，封装在：
-
-- `bookalign/align/bertalign_adapter.py`
-- `bookalign/align/aligner.py`
-
-它的基础能力仍然是：
-
-- 多语句向量模型
-- embedding 相似度
-- 动态规划对齐
-
-支持：
-
-- `1-1`
-- `1-N`
-- `N-1`
-- `N-M`
-- `1-0 / 0-1`
-
-这仍然比“每句检索最像的一句”稳得多，尤其适合文学翻译中的拆句、并句、增补和省略。
-
-当前工程变化主要不在算法核，而在执行边界：
-
-- 不再默认整书隐式配对
-- production 路径要求显式 `slice_plan`
-- 一轮结束后要求直接复查未对齐段落
-
-## 7. 为什么要保留 JSON 与 review artifact
-
-对齐阶段最贵，人工判断最容易反复发生，builder 调整又最频繁。
-
-所以 BookAlign 把中间产物显式保存下来，是当前路线的一部分，而不是附带功能。
-
-保留这些 artifact 的直接好处：
-
-- 改样式或 builder 逻辑时，不必重新跑模型
-- 可以单独分析错位窗口
-- 可以把“对齐问题”和“重建问题”拆开调试
-- 可以把未对齐区域单独抽出来复看
-- 可以在 build 前形成 review checkpoint
-
-当前比较重要的 artifact 包括：
-
-- `source_extraction.json`
-- `target_extraction.json`
-- `slice_manifest.json`
-- `alignment.json`
-- `alignment_report.json`
-- `review.html`
-
-## 8. Builder 路线
-
-相关模块：
-
-- `bookalign/epub/builder.py`
-- `bookalign/pipeline.py`
-
-目前有两种主要输出思路：
-
-- `simple`: 重新生成一本文本块式双语 EPUB
-- `source_layout`: 基于原著 EPUB 结构回写译文
-
-公开使用时更推荐 `source_layout`，因为阅读体验更自然，也更符合这个项目的目标。
-
-### `paragraph` 模式
-
-把译文按段落写回到原段后面。
-
-优点：
-
-- 更稳
-- 对 source EPUB 结构破坏更小
-- 对阅读器兼容性更好
-
-缺点：
-
-- 译文颗粒度较粗
-
-### `inline` 模式
-
-在原 block 内做“原句 -> 译句”交错回写。
-
-优点：
-
-- 对照最紧密
-- 更适合语言学习和细读
-
-缺点：
-
-- 更依赖句内定位和段内结构
-- 更容易被脏 EPUB 样式、嵌套标签和异常换行拖坏
-
-### 当前 builder 的新增默认行为
-
-当前中文译文段落在 build 时默认写入两个空格的段首缩进。
-
-这是一个明确的阅读排版选择，不再只是 CSS 视觉缩进。
-
-## 9. 注释、retained 内容与未对齐段落
-
-这是 builder 最麻烦的一层，也是 skill-first 路线存在的重要原因。
-
-当前处理原则是：
-
-- 注释正文不参与正文对齐
-- retained 内容仍然保存在 JSON 里
-- builder 会把注释和其他 retained 内容分别写入附加 XHTML
-- 正文中的注释引用会被改写成可点击的脚注标记
-- 注释页中的回跳链接会指回重建后的正文锚点
-
-另外，一轮对齐后不再只看 summary，而要显式看：
-
-- 哪些 pair 只有 source 没有 target
-- 哪些 pair 只有 target 没有 source
-- 哪些 unmatched pair 连成了连续区域
-
-这也是 `review_unaligned_segments(...)` 这类接口存在的原因。
-
-## 10. 当前不足
-
-### EPUB 格式健康度影响太大
-
-现实里的 EPUB 非常脏。
-
-常见问题包括：
-
-- TOC 空链接
-- 注释 DOM 结构极不统一
-- 把一整章打碎成大量 span
-- 段落和换行混用
-- 大量与正文混杂的导读、附录、元数据
-
-所以当前大量工程时间花在兼容这些输入，而不是单纯优化对齐算法。
-
-### 语言覆盖还不够宽
-
-现在最稳定的是：
-
-- 日文原著 -> 中文译本
-- 英文原著 -> 中文译本
-
-西语链路已经能跑，但仍不如前两者稳。
-
-### 文学文本天生不是规整并行语料
-
-文学译本里很常见：
-
-- 拆句
-- 合句
-- 倒装
-- 解释性增译
-- 修辞替换
-
-所以“句子级”从来不是绝对稳定的金标准，只能逼近一个可阅读结果。
-
-### CLI whole-book pipeline 仍然过于乐观
-
-即使当前 CLI 还能工作，也不适合承担 production 默认入口。
-
-如果输入书本存在章节漂移、混合正文、评论块或索引重置，whole-book 直跑的风险仍然很高。
-
-## 11. 后续方向
-
-### 继续加强 staged production
-
-接下来更值得继续做的是：
-
-- 更稳的 drift / mixed-content 预检
-- 更清晰的 slice planning 表达能力
-- builder 前的自动异常扫描
-- 更好的 review artifact 组织方式
-
-### 更好的阅读器适配
-
-后面值得补的方向包括：
-
-- 更细的缩进与段间距策略
-- 注释样式统一
-- 深色模式与更多阅读器兼容性测试
-- 对图片、图注、诗歌等页面的专门处理
-
-### 从离线工具走向阅读器组件
-
-这仍然是更合理的长期方向。
-
-当前仓库已经证明“正式译本 + 原著 + 自动对齐 + EPUB 重建”是可落地的；下一阶段更合理的形态，应当是阅读器里的对照阅读能力，而不只是导出一个离线 EPUB。
+- 旧对齐文件缺省 `job_id=""`、`locked=False`、`aligner_name=""`、`score_kind="unknown"`。若先前遗漏段落或版本变更，重建检查会指出缺口或冲突。先保留原件，再重选章节或生成预览。
+- 章节 ID 优先使用文档标题或文件名，重复时追加后缀。Skill 与 CLI 现共用短标题、版权行等附文分类。旧计划可能依赖旧 ID 或原先较宽的正文过滤范围，建议重新生成、比对并迁移人工边界。
+- 修改共享逻辑后运行 [同步脚本](scripts/sync_skill_core.py)，再加 `--check` 验证。生成文件留在 Skill 内，安装时无需主仓库。Skill 的服务接口、编排、样式偏好与可选远程适配仍保留在自己的目录。
+- 参见[开发约定](AGENTS.md)、[实验记录](benchmarks/README.md)和[后续计划](docs/roadmap.md)。当前的合成样例、旧排版受控扰动和德法句级标注分别回答不同问题。切换默认算法前仍需要日中、英中独立作品的人工参考和同输入模型对照。

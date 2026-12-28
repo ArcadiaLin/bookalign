@@ -1,264 +1,140 @@
 # BookAlign
 
-BookAlign 用来把一本外语原著 EPUB 和它的正式译本 EPUB 做结构化对齐，再重建成适合对照阅读的双语 EPUB。
+把一本外语原著 EPUB 和它的正式译本做成一本双语 EPUB。译文可以跟在原文段落下面，也可以按句交错排版。BookAlign 使用你提供的译文，不生成翻译。
 
-1. 从原著和译本里抽取正文句段。
-2. 用多语 embedding + 动态规划做局部或章节级对齐。
-3. 保留原书结构，把译文按段落或句子回写到原文 EPUB 里。
+**普通电脑就能做段落对照。** 安装基础依赖后，抽取、对齐、校对和重建都可离线运行，无需 GPU、模型权重或 API 密钥。项目主要面向日中、英中小说。句级对齐保留 Bertalign 和 LaBSE 路线。
 
-当前项目主要面向小说阅读场景，尤其是日语原著配中文译本，也支持英语、西语等语言对的基础流程。
+[本地校对与可选 DM](docs/decision-review.md) · [Agent Skill](skills/bookalign-labse/SKILL.md) · [评测与数据](benchmarks/README.md) · [技术说明](TECHNICAL.md) · [演进路线](docs/roadmap.md)
 
-## 友情链接
+## 先试一把
 
-[bilingual-epub-toolkit](https://github.com/StarryGuli/bilingual-epub-toolkit) 一位朋友做了相近的 idea，采用了 `Gale-Church` 作为对齐算法，无需 GPU 计算，也实现了不错的效果，并且提供了网站在线服务，推荐学习。
+在仓库根目录使用 Python 3.12 和 uv。第一次安装依赖需要下载软件包。下面的小样由仓库里的原创日中短篇段落生成。
 
-## 两种运行方式
-
-这个仓库目前同时提供两种运行方式：
-
-1. 推荐方式：`skills/bookalign-labse`
-2. 直接方式：`uv run bookalign ...` CLI pipeline
-
-推荐优先使用 skill。
-
-- skill 走的是 review-first 流程，先检查环境、再抽取、再审查章节与正文漂移、再做局部切片对齐，最后再 build
-- skill 已经把当前 production workflow 中最容易出错的环节显式化了，例如 `chapter_id` 一致性自检、`slice_plan`、未对齐段落复查
-- 对脏 EPUB、前后附文混入正文、章节编号漂移、注释/评论并入正文这类真实问题，skill 比一把跑到底的 CLI 更稳
-
-CLI pipeline 仍然保留，适合：
-
-- 输入书籍结构比较干净
-- 你已经知道章节映射大致正确
-- 想快速产出一个初版 EPUB 或对齐 JSON
-
-## 推荐运行环境
-
-基础环境建议：
-
-- Python `3.12`
-- `uv`
-- 建议优先使用项目虚拟环境或 `uv run`
-- 本地 LaBSE 模型路径，或可用的 `HF_TOKEN`
-
-对齐后端建议：
-
-- 首选本地 CUDA + 本地 LaBSE 路径
-- 没有 GPU 时可以先做抽取、检查、章节审阅；CPU 也能跑对齐，但速度会明显慢很多
-- 如果不准备本地模型，可以退回 Hugging Face inference，但要显式配置 `HF_TOKEN`
-
-显存建议：
-
-- 经验上，`8 GB+` 显存更适合稳定跑本地 LaBSE 和章节级对齐
-- `4-6 GB` 显存可以尝试较小章节或分 slice 运行，但不建议默认整书直跑
-- 如果只有 CPU，建议使用 skill 的 staged workflow，而不是直接 whole-book CLI
-
-环境自检建议：
-
-```bash
-uv run python skills/bookalign-labse/scripts/check_environment.py --json
+```sh
+uv sync --locked
+uv run --locked python -m benchmarks.demo
 ```
 
-这会给出：
+打开 `out/bookalign-demo/review.html`，试试给两段错位的文字重新配对。可以把同目录的 `example-edits.json` 拖入页面查看示例答案。用阅读器比较 `draft.epub` 和 `reviewed.epub`，查看删节、增译和合段的变化。示例补丁来自预先写好的标注。再次运行可用 `--output out/another-demo` 指定新目录。
 
-- `recommended_backend`
-- `recommended_model_name`
-- `recommended_device`
-- `preferred_local_model`
+## 用自己的两本书
 
-## 适合什么场景
+把文件放到 `books/`，以下示例用日文原著和中文译本。英文原著把 `--source-lang ja` 改成 `--source-lang en`。每次制作建议使用新的输出目录。
 
-- 想对照读文学原著，但不想在两个阅读器之间来回切换
-- 想保留正式译本，而不是依赖机翻
-- 想把对齐结果存成 JSON，后续单独调试 builder 或阅读样式
-- 想先人工审查章节与正文漂移，再决定如何 build
+### 1. 做段落初稿
 
-## 安装
-
-项目使用 Python 3.12 和 `uv`。
-
-```bash
-uv sync --group dev --group align
+```sh
+uv run --locked bookalign books/source.epub books/target.epub out/draft.epub --source-lang ja --target-lang zh --aligner length-rules --alignment-json-output out/alignment.json --report-json out/checks.json
 ```
 
-如果你本地已经有 LaBSE，建议显式传本地模型路径，而不是依赖首次在线解析。
+**请显式指定 `--aligner length-rules`。** 为兼容旧命令，省略 `--aligner` 仍调用 Bertalign，默认设备为 CUDA。
 
-## 推荐用法：Skill
+| 选项 | 适合的任务 | 需要的环境 |
+| --- | --- | --- |
+| `length` | 比较纯长度算法的表现 | 基础安装 |
+| `length-rules` | 用长度、标点、数字和注释提示生成段落初稿 | 基础安装 |
+| `length-anchors` | 另用两侧少见的相同词或汉字寻找对应位置，适合试验日中小说 | 基础安装 |
+| `bertalign` | 使用多语句向量和动态规划，支持句级交错阅读 | `align` 依赖组及模型 |
 
-如果你在 Codex 环境中使用这个仓库，优先使用：
+检查 `out/checks.json` 的 `coverage.complete` 和 `epub.counts`。前者表示两侧抽取到的正文有去向，后者汇总本地链接与文档问题。单边内容和保留在附录的段落也计入覆盖。**覆盖完整仍可能整段错配。** 请抽查正文开头、章节切换、连续对白和注释。
 
-- [skills/bookalign-labse/SKILL.md](skills/bookalign-labse/SKILL.md)
+### 2. 章节对应有问题时先改计划
 
-推荐流程是：
+如果两版前言不同、合并了章节，或出现整章错位，先生成可编辑的计划。结构清晰且初稿正常时可以直接进入校对。
 
-1. 确认 `<python-entry>`、`<skill-root>`、模型路径、是否允许远程推理、artifacts 目录
-2. 运行 `check_environment.py`
-3. 抽取两本书
-4. 检查 `list_book_chapters`、`get_chapter_preview`、`sentence_segments`
-5. 做章节一致性自检
-6. 为 clean slice 制作 `slice_plan`
-7. 分 slice 对齐
-8. 用 `review_unaligned_segments(...)` 复查所有未对齐段落
-9. 导出 review artifact，再 build 最终 EPUB
-
-完整生产流程见：
-
-- [skills/bookalign-labse/references/production-workflow.md](skills/bookalign-labse/references/production-workflow.md)
-
-## 直接用法：CLI Pipeline
-
-对于结构较干净的书，可以直接运行 CLI pipeline：
-
-```bash
-uv run bookalign \
-  "books/source.epub" \
-  "books/target.epub" \
-  "out/output.epub" \
-  --source-lang ja \
-  --target-lang zh \
-  --model-name /path/to/LaBSE
+```sh
+uv run --locked python -m bookalign.plan books/source.epub books/target.epub --source-lang ja --target-lang zh --output out/slices.json --extract-dir out/extracts
 ```
 
-这条命令默认就是：
+先看 `unmatched` 和带 `flags` 的任务。根据两侧开头和标题核对 `jobs`。同一章可以分成多个连续区间，`start_para` 和 `end_para` 从 0 开始，两端都包含。译者序等单边内容可单列为一个任务，例如 `{"job_id":"preface","granularity":"paragraph","target":{"chapter_id":"实际章节ID"},"retain_reason":"译者序"}`。确认所有未匹配章节都应原样保留时，可在**生成新计划**时加 `--keep-unmatched`。
 
-- `builder-mode=source_layout`
-- `writeback-mode=paragraph`
-- `layout-direction=horizontal`
-- `device=cuda`
-
-如果你想输出更密集的句子级交错阅读版本：
-
-```bash
-uv run bookalign \
-  "books/source.epub" \
-  "books/target.epub" \
-  "out/output-inline.epub" \
-  --source-lang ja \
-  --target-lang zh \
-  --model-name /path/to/LaBSE \
-  --writeback-mode inline
+```sh
+uv run --locked bookalign books/source.epub books/target.epub out/planned.epub --source-lang ja --target-lang zh --slice-plan-json out/slices.json --aligner length-rules --alignment-json-output out/planned.json --report-json out/planned-checks.json
 ```
 
-如果你想先保存对齐结果 JSON，后面只调 builder：
+后续校对改用 `out/planned.json`。正文漏选时，默认拒绝完整导出。只做局部预览可以加 `--allow-partial`。重叠、乱序或书籍版本不符仍会报错。[切片示例](skills/bookalign-labse/references/production-workflow.md) 提供合章和附文处理方法。
 
-```bash
-uv run bookalign \
-  "books/source.epub" \
-  "books/target.epub" \
-  "out/output.epub" \
-  --source-lang ja \
-  --target-lang zh \
-  --model-name /path/to/LaBSE \
-  --alignment-json-output "out/alignment.json"
+### 3. 本地校对，再从 JSON 重建
+
+```sh
+uv run --locked python -m bookalign.review out/alignment.json --output out/review.json --html out/review.html
 ```
 
-后续可直接从 JSON 重建：
+打开 `out/review.html`，比较候选、手工拆合或输入配对关系。`1:2` 表示一段原文对应两段译文，`1:0` 表示仅原文。只确认看过的窗口。**关页前导出补丁**，将下载的 JSON 保存为 `out/edits.json`。页面也可重新导入同一版本的补丁。
 
-```bash
-uv run bookalign \
-  "books/source.epub" \
-  "books/target.epub" \
-  "out/output-rebuilt.epub" \
-  --source-lang ja \
-  --target-lang zh \
-  --alignment-json-input "out/alignment.json"
+```sh
+uv run --locked python -m bookalign.corrections out/alignment.json out/edits.json --output out/reviewed.json
+uv run --locked bookalign books/source.epub books/target.epub out/reviewed.epub --alignment-json-input out/reviewed.json --report-json out/reviewed-checks.json
+uv run --locked python -m bookalign.epub.audit out/reviewed.epub --output out/links.json
 ```
 
-当前 CLI pipeline 仍然是一个相对直接的 one-shot 流程：
+补丁只能重组已有句段。确认过的窗口会锁定，下一轮复查自动跳过。要撤销，保留原始 JSON，重新导入并导出所需的确认项。只改样式可直接用已有 `--alignment-json-input`，无需重跑对齐。
 
-```text
-source EPUB + target EPUB
--> filtered_preserve extraction
--> heuristic chapter matching
--> Bertalign alignment
--> EPUB build
+## 让 Agent 协助处理疑点
+
+[bookalign-labse](skills/bookalign-labse/SKILL.md) 可以独立分发。适合章节编号漂移、脚注混入正文、一个文档包含多个章节等需要检查上下文的情形。可以这样交代 Agent。
+
+> 用 $bookalign-labse 把这两本 EPUB 做成日中段落对照。只在本地运行，先核对选章，给我一份初稿和最值得校对的几处片段。
+
+```sh
+uv run --locked python skills/bookalign-labse/scripts/check_environment.py --core-only --json
+uv run --locked python skills/bookalign-labse/scripts/smoke_test.py --json
 ```
 
-它适合干净输入，但不应替代 skill 的 staged review 工作流。
+Skill 的构建脚本需要切片计划或已有对齐结果。`--compact` 只打印数量和路径，`scripts/inspect_review.py` 可按窗口和字数取样。详细用法见 [Skill 制作流程](skills/bookalign-labse/references/production-workflow.md)。
+
+### 可选的决策模型复核
+
+默认只用本地规则挑出低代价差、可疑拆合和单边缺失，再对平稳段落稀疏抽检。以下命令**只估算发送量**，不会发请求。
+
+```sh
+uv run --locked python -m bookalign.review out/alignment.json --mode audit --output out/audit-plan.json
+```
+
+- `audit` 把多处现有配对放进一次请求，每处只判断是否对应。
+- `links` 逐段选择译文范围，`paths` 比较整条配对路径。两者可以给出建议。
+- `--dm off` 为默认，`--dm replay` 仅读缓存。显式启用 `--dm jev` 会把选中的正文片段发给第三方并可能收费。使用前请阅读[预算、隐私和概率说明](docs/decision-review.md)。
+
+目前模型建议都需要人工确认。评测记录区分本地算法实测、理想选择上限和缓存回放。尚无独立小说集上的在线 DM 或 LaBSE 对照结果。
+
+## 句级对齐与版式
+
+已有 LaBSE 权重时，传入本地目录可避免按模型名在线查找。以下示例在 CPU 上运行句级模型，已配好 CUDA 时可换成 `--device cuda`。
+
+```sh
+uv run --locked --group align bookalign books/source.epub books/target.epub out/inline.epub --aligner bertalign --model-name /path/to/LaBSE --device cpu --writeback-mode inline --alignment-json-output out/sentences.json
+```
+
+默认 `--builder-mode source_layout --writeback-mode paragraph --layout-direction horizontal`，在原著段落下面回写译文。`--layout-direction source` 保留原阅读方向。`inline` 需要句级结果，使用切片时也要加 `--granularity sentence` 生成新计划。`--builder-mode simple` 另建纯文本对照版和保留内容附录，适合排查配对。
 
 ## 效果展示
 
-下面这三张图分别展示《金阁寺》句子级、《金阁寺》段落级，以及《哈利波特》段落级的阅读效果。
-
-- `docs/images/kinkaku-inline.png`
-- `docs/images/kinkaku-paragraph.png`
-- `docs/images/harry-potter-paragraph.png`
+以下是历史版本在 Flow 中的阅读效果，分别为《金阁寺》句级、段落级和《哈利波特》段落级。
 
 ![《金阁寺》句子级对齐](docs/images/kinkaku-inline.png)
 ![《金阁寺》段落级对齐](docs/images/kinkaku-paragraph.png)
 ![《哈利波特》段落级对齐](docs/images/harry-potter-paragraph.png)
 
-## 当前特性
-
-- 保留原书 spine 顺序和大部分正文结构
-- 支持 `paragraph` 和 `inline` 两种回写方式
-- 保存 `AlignmentResult` 为 JSON，方便复用和调试
-- 对目录、注释、前后附文等非正文做保留，不直接混入正文对齐
-- 支持把目标侧未匹配章节保存在 JSON 中，并单独写入附录页
-- 修复脚注引用与回跳，避免注释页成为死链接
-- 中文译文段落在 build 时默认写入两个空格的段首缩进
-- skill 路径支持 `slice_plan`、未对齐段落复查、review artifact 导出
-
 ## 已知限制
 
-- 目前最稳定的组合仍然是日语小说 / 英语小说 -> 中文译本
-- EPUB 本身的格式质量影响很大，脏 TOC、异常脚注、碎片化 XHTML 都会拖累效果
-- CLI 的 whole-book 章节匹配仍然是启发式的，不应把它当作稳定真值
-- `inline` 模式对 source EPUB 结构要求更高，不如 `paragraph` 稳
-- 诗歌、公式、图注、图文混排页面目前不是重点优化对象
-- 依赖 LaBSE 一类多语模型，显存、启动成本和环境准备成本都高于普通脚本工具
-
-## 仓库结构
-
-```text
-bookalign/
-├── align/      # 对齐抽象与 Bertalign 适配
-├── epub/       # EPUB 读取、抽取、CFI、builder
-├── models/     # Segment / AlignmentResult 等共享模型
-├── cli.py      # 命令行入口
-└── pipeline.py # 端到端 one-shot pipeline
-
-skills/
-└── bookalign-labse/   # 推荐使用的 review-first skill
-
-docs/           # README 配图与补充文档
-scripts/        # 环境与运行时辅助脚本
-tests/          # pytest
-```
-
-## 文档
-
-- [技术细节、当前路线与已知边界](TECHNICAL.md)
-- [推荐 skill 的 production workflow](skills/bookalign-labse/references/production-workflow.md)
-
-## Acknowledgements
-
-这个项目直接受益于下面这些开源项目：
-
-- [Flow](https://github.com/pacexy/flow)：README 和演示里使用的效果图就是用它渲染的
-- [Vecalign](https://github.com/thompsonb/vecalign)：最早是从这个项目开始系统了解文本对齐算法路线
-- [Bertalign](https://github.com/bfsujason/bertalign)：当前 BookAlign 使用的对齐后端
-- [calibre](https://github.com/kovidgoyal/calibre)：提供了 EPUB CFI 相关的重要实现参考
+- 章节建议会受前后附文、目录和碎片化 XHTML 影响。文学译本的重排、删节和等长错位可能绕过本地检查。诗歌、公式和图文混排仍需人工检查。
+- 链接扫描只覆盖部分文档结构和本地跳转，无法替代阅读器实测。句内交错对定位和嵌套标签尤其敏感。
+- 抽取文件、切片清单、对齐 JSON、校对 HTML 和生成的 EPUB 可能包含正文。请把个人输入和产物放在已忽略的 `books/`、`out/` 目录中。
+- 从旧版升级时，章节 ID 改由文档标题或文件名生成。Skill 与 CLI 现在共用标题和版权行过滤规则，旧计划建议重新生成并核对切片。旧对齐 JSON 可继续读取，缺少的分数类型记为 `unknown`，导出时会重新核对两本书。详情见[兼容说明](TECHNICAL.md)。
 
 ## 开发
 
-运行测试：
-
-```bash
-uv run pytest
+```sh
+uv sync --locked --group dev
+uv run --locked --group dev python -m pytest tests skills/bookalign-labse/tests -q
+uv run --locked python scripts/sync_skill_core.py --check
+uv run --locked python -m bookalign.benchmark benchmarks/mini.json --engine length-rules
 ```
 
-只跑核心测试：
+共享逻辑在 `bookalign/`，修改后用 `python scripts/sync_skill_core.py` 刷新 Skill 副本。提交前见 [AGENTS.md](AGENTS.md)。[评测说明](benchmarks/README.md) 记录了可复现实验、误修和未验证项。
 
-```bash
-uv run pytest skills/bookalign-labse/tests/test_service_api.py skills/bookalign-labse/tests/test_builder_refactor.py -q
-```
+## 友情链接与致谢
 
-## 未来方向
+朋友的 [bilingual-epub-toolkit](https://github.com/StarryGuli/bilingual-epub-toolkit) 使用 Gale–Church 做低成本对齐，也提供在线服务。BookAlign 的 CPU 路线借鉴了它用长度证据和路径代价差判断疑点的思路。
 
-详见 [BookAlign 演进路线](docs/roadmap.md)。下一轮优先验证纯 CPU 段落对齐配合少量决策模型（DM）请求，能否在降低运行成本的同时保持现有对齐质量。
-
-- 继续收敛 skill-first 的 staged production workflow
-- 改善更多语言对、更多 EPUB 风格下的分句和章节匹配
-- 为局部错位窗口增加更稳的自动修正策略
-- 给 builder 加更细的排版控制与阅读器兼容策略
-- 从离线 EPUB 工具逐步走向阅读器内的对照阅读组件
+感谢 [Flow](https://github.com/pacexy/flow) 提供阅读环境，[Vecalign](https://github.com/thompsonb/vecalign) 带来的算法启发，[Bertalign](https://github.com/bfsujason/bertalign) 提供的语义对齐实现，以及 [calibre](https://github.com/kovidgoyal/calibre) 提供的 EPUB CFI 实现参考。

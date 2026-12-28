@@ -6,13 +6,13 @@
 
 ## 轻量核心
 
-- 基础安装保持精简。抽取、读取已有对齐 JSON 和重建 EPUB 应能在无 GPU、无密钥、无网络的环境中运行。目标是把纯 CPU 的整书段落对齐也纳入这条路径。当前 CLI 默认仍用 Bertalign，保留既有入口和行为，切换默认值前要有对照评测和迁移说明。
+- 基础安装保持精简。抽取、选章、纯 CPU 段落对齐、校对、读取已有对齐 JSON 和重建 EPUB 都应能在无 GPU、无密钥、无网络的环境中运行。当前 CLI 默认仍用 Bertalign，切换默认值前要有对照评测和迁移说明。
 - 优先使用标准库和已有依赖。新增基础依赖时说明哪项核心功能需要它。模型框架、供应商 SDK、GPU 运行时和界面框架按需安装、延迟加载。导入包或查看帮助时不得加载模型、下载权重或访问网络。
 - 缺少可选依赖时，只在选用相应功能时提示安装方法。明确请求的后端不可用时说明原因，不静默切换模型或启用远程服务。
 
 ## 插件边界
 
-- 共享业务逻辑放在 `bookalign/`。CLI、Agent Skill 和未来的界面负责收集参数、编排和展示。现有 Skill 有独立源码副本，迁移时逐项对照行为，保留独立分发能力，避免再手写一套实现。
+- 共享业务逻辑放在 `bookalign/`。CLI、Agent Skill 和界面负责收集参数、编排和展示。修改共享模块时编辑主包，用 `python scripts/sync_skill_core.py` 生成独立 Skill 内的副本，再加 `--check` 验证。保留独立分发和跨入口复用计划、对齐 JSON 及补丁的能力。
 - 插件通过小接口和显式参数接入。优先复用现有函数、适配器和依赖注入。先让第二个实现能替换第一个，再按实际需要抽象。单个后端无需引入插件发现框架、常驻服务或独立进程。
 - **对齐器**优先复用 [BaseAligner](bookalign/align/base.py)，接收有序文本，返回两侧索引组和分数。保留路径顺序及单边缺失。EPUB 定位和回写由核心处理。
 - **规则**接收结构化数据，返回判断依据、候选或待查范围。**决策模型（DM）**只判断给定问题和候选。具体 API、鉴权与响应解析留在适配器内。由核心决定何时调用、是否接受、如何重算。
@@ -28,6 +28,6 @@
 ## 验证改动
 
 - 使用 Python 3.12 和 uv。基础开发环境用 `uv sync --group dev`。运行模型测试时再按需加入 `--group align`。
-- 按改动范围运行测试。核心用 `uv run pytest tests -q`。默认 pytest 配置只收集 `tests/`，涉及共享行为时还要显式运行 `uv run pytest skills/bookalign-labse/tests/test_service_api.py skills/bookalign-labse/tests/test_builder_refactor.py -q`。
+- 按改动范围运行测试。默认 pytest 配置只收集 `tests/`，涉及共享行为时运行 `uv run --locked --group dev python -m pytest tests skills/bookalign-labse/tests -q`。可用 `--with numpy` 补测 Skill 的模拟 HF 适配。用 `uv run --locked python -m benchmarks.demo --output out/新目录` 检查离线制作与校订。
 - 新增核心测试优先用合成 EPUB 和可重放的模拟响应。真实书籍、下载模型和付费请求单列为集成验证。报告缺失输入、跳过或未验证的部分，不提交私有书籍、凭据或含正文的运行产物。
 - 新增可选后端时，验证未安装它时基础功能照常工作，再用同一组输入验证后端可替换。变更对齐策略时固定书籍、抽取结果和评测粒度，同时报告错配、连续漂移、误修、复查量及资源开销。
