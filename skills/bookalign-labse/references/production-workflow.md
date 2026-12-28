@@ -93,4 +93,6 @@ The patch must match the original bytes, windows and paths. It can regroup exist
 
 Regenerate a queue with `python SKILL/review.py draft/alignment.json --output local.json --html local.html`. This runs offline. Use `--dm replay --cache-dir decisions` for existing cached responses. Cache misses remain unresolved.
 
+Use `--mode audit` to check existing pairings with a single yes/no question per window. Up to four windows share a request. Use `--audit-batch-size 1` for separate contexts. The cache matches entire batches. With recorded answers, pass `--flags-only` to `scripts/inspect_review.py` to see just disagreements or proposed changes. Check unanswered windows separately and sample agreements. Audit never proposes changes. Use `--mode links` or `--mode paths` for suggestions.
+
 Only when the user has approved sharing selected passages with TypeSafe and a spending cap, use `--dm jev` with `TYPESAFE_API_KEY` in the environment and explicit `--max-requests`, `--max-input-tokens` and `--max-usd`. These limits apply to one invocation. Do not loop to bypass them. The conservative token reserve can stop a run early. Record `usage`. Treat suggested links and paths as advice and leave conflicts open. A DM response never changes the alignment by itself.

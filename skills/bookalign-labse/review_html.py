@@ -20,7 +20,8 @@ def write_review_html(alignment: AlignmentResult, report: dict, output: Path) ->
         first = (left or right)[0]
         windows.append({
             **{k: item[k] for k in ("id", "pairs", "reasons", "candidates", "status")},
-            **{k: item[k] for k in ("reason", "suggested_path", "valid_probability", "weakest_choice")
+            **{k: item[k] for k in ("reason", "suggested_path", "valid_probability", "weakest_choice",
+                                   "agreement_probability")
                if k in item},
             "side": "source" if left else "target",
             "spine": first.chapter_idx, "paragraph": first.paragraph_idx,

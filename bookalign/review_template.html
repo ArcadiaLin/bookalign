@@ -160,6 +160,7 @@ select{max-width:100%;padding-right:22px}
     <progress id="bar" value="0" max="1" aria-label="已确认进度"></progress>
     <nav class="switches" aria-label="筛选窗口">
       <button data-filter="all" aria-pressed="true">全部</button>
+      <button data-filter="flags" id="flags" aria-pressed="false" hidden>有分歧</button>
       <button data-filter="open" aria-pressed="false">待确认</button>
       <button data-filter="done" aria-pressed="false">已确认</button>
     </nav>
@@ -234,6 +235,7 @@ const text = (tag,value,cls="") => {
 const reasons = {one_sided:"单边段落",low_margin:"路径代价接近",split_merge:"拆分与合并",spot_check:"间隔抽检"};
 const waiting = {
   local_only:"本地规则标记", cache_miss:"本地无缓存", budget:"预算已用完",
+  possible_mismatch:"模型提示错位", uncertain_audit:"模型无法确定",
   uncertain_choice:"选项把握不足", uncertain_window:"窗口边界存疑", no_links:"未找到对应",
   missing_option:"候选不足", incompatible_links:"局部判断冲突", no_alternative:"缺少可选路径",
   backend_error:"模型请求失败", backend_stopped:"远程请求已停止", oversized_window:"窗口过长",
@@ -243,6 +245,8 @@ const language = lang => ({en:"英语",zh:"中文",ja:"日语",fr:"法语",de:"�
 const reason = w => w.reasons.map(k => reasons[k] || k).join(" · ");
 const label = i => String(i+1).padStart(2,"0");
 const done = i => decisions.has(items[i].id);
+const flagged = w => w.status==="flag" || w.status==="suggest";
+$("flags").hidden=!items.some(flagged);
 const current = () => items[index];
 let index = 0, filter = "all", selected = "", manual = false, valid = false;
 let decisions = new Map(), history = [], dirty = false, timer;
@@ -254,7 +258,8 @@ const toast = msg => {
 };
 
 function visible() {
-  return items.map((w,i)=>i).filter(i => filter==="all" || (filter==="done")===done(i));
+  return items.map((w,i)=>i).filter(i => filter==="flags" ? flagged(items[i])&&!done(i) :
+    filter==="all" || (filter==="done")===done(i));
 }
 
 function sidebar() {
@@ -270,7 +275,8 @@ function sidebar() {
   showing.forEach(i=>{
     const w=items[i], b=text("button","");
     b.setAttribute("aria-current",String(i===index));
-    const status=done(i)?"✓ 已确认":w.status==="suggest"?"有建议":w.reasons.includes("spot_check")?"抽检":"待确认";
+    const status=done(i)?"✓ 已确认":w.status==="flag"?"疑似错位":w.status==="suggest"?"有建议":
+      w.status==="agree"?"模型同意":w.reasons.includes("spot_check")?"抽检":"待确认";
     const desc = text("div","","line");
     desc.append(text("strong",label(i)+"  /  第 "+(w.paragraph+1)+" 段"),text("span",status,done(i)?"ok":"signal"));
     b.append(desc,text("small",(w.source[0]||w.target[0]||"").slice(0,90)));
@@ -380,8 +386,10 @@ function openWindow(i) {
   $("hint").textContent="";
   $("scroll").scrollTop=0;
   if(!w) {
-    $("cleartitle").textContent=!items.length?"没有待查窗口":filter==="open"?"已完成本轮校对":"还没有确认记录";
+    $("cleartitle").textContent=!items.length?"没有待查窗口":filter==="flags"?"已查看全部分歧":
+      filter==="open"?"已完成本轮校对":"还没有确认记录";
     $("cleartext").textContent=!items.length?"本次规则和抽样未选中可复核的范围。已锁定 "+data.locked_pairs+" 行。":
+      filter==="flags"?"切换到「待确认」检查其余窗口，关闭前请导出补丁。":
       filter==="open"?"请导出补丁，保存本轮校对结果。":"切换到「全部」查看待校对的段落。";
     return;
   }
@@ -390,7 +398,9 @@ function openWindow(i) {
   $("next").disabled=n===order.length-1;
   $("place").textContent="窗口 "+label(i)+" / "+items.length+"　·　"+(w.side==="target"?"译文":"原文")+" · 文档 "+(w.spine+1)+" · 第 "+(w.paragraph+1)+" 段起";
   $("title").textContent=reason(w);
-  const probability = w.valid_probability===undefined ? "" :
+  const probability = w.agreement_probability!==undefined ?
+    "　模型同意原配对的概率 "+Math.round(100*w.agreement_probability)+"%（未经校准）" :
+    w.valid_probability===undefined ? "" :
     "　窗口判断 "+Math.round(100*w.valid_probability)+"% · 最低选项 "+Math.round(100*w.weakest_choice)+"%";
   $("sub").textContent=(w.reasons.includes("spot_check")?"核对两侧意思是否对应，留意等长错位。":
     "检查相邻行，确认是否存在增译、删节或拆合。")+probability;

@@ -15,7 +15,7 @@ from pathlib import Path
 from align.windows import Window, review_windows
 from alignment_json import load_alignment_snapshot
 from decision_session import DecisionSession, JevBackend
-from decisions import interpret, make_query
+from decisions import interpret, interpret_audit, make_audit_query, make_query
 from models.types import AlignmentResult
 
 
@@ -103,41 +103,75 @@ def prioritize(tasks: list[ReviewTask]):
             yield checks[index]
 
 
+def plan_requests(tasks: list[ReviewTask], mode: str, *, backend, audit_batch_size: int = 4):
+    """Pack eligible windows in rank order without making a request."""
+    if type(audit_batch_size) is not int or not 1 <= audit_batch_size <= 8:
+        raise ValueError("Audit batch size must be between 1 and 8")
+    pending = []
+    accepts = getattr(backend, "accepts", None)
+
+    def audit(group):
+        return make_audit_query([(t.window, t.source, t.target) for t in group])
+
+    for task in tasks:
+        if len(task.window.candidates) < 2:
+            continue
+        if mode != "audit":
+            yield [task], make_query(task.window, task.source, task.target, mode)
+            continue
+        if pending and (len(pending) == audit_batch_size
+                        or (accepts and not accepts(audit([*pending, task])))):
+            yield pending, audit(pending)
+            pending = []
+        pending.append(task)
+    if pending:
+        yield pending, audit(pending)
+
+
 def review(
     alignment: AlignmentResult, *, session: DecisionSession | None = None,
     mode: str = "links", threshold: float = 0.85, stride: int = 32, candidates: int = 5,
+    audit_batch_size: int = 4,
 ) -> dict:
     if not 0.5 < threshold <= 1:
         raise ValueError("threshold must be in (0.5, 1]")
-    if mode not in ("paths", "links"):
-        raise ValueError("mode must be paths or links")
-    tasks = plan_reviews(alignment, stride=stride, candidates=candidates)
-    items = []
-    for rank, task in enumerate(prioritize(tasks), 1):
-        window = task.window
-        info = window.summary()
-        info["pairs"] = [task.start, task.stop]
-        info["id"] = f"window-{task.start:06d}"
-        info["rank"] = rank
-        info["questions"] = 0
-        if len(window.candidates) < 2:
-            info.update(status="review", reason="no_alternative")
-        else:
-            query = make_query(window, task.source, task.target, mode)
-            info["questions"] = len(query.questions)
-            if session is None:
-                info.update(status="review", reason="local_only")
-            else:
-                response = session.ask(query)
+    if mode not in ("paths", "links", "audit"):
+        raise ValueError("mode must be paths, links or audit")
+    tasks = list(prioritize(plan_reviews(alignment, stride=stride, candidates=candidates)))
+    by_start = {}
+    for rank, task in enumerate(tasks, 1):
+        by_start[task.start] = {
+            **task.window.summary(), "pairs": [task.start, task.stop], "id": f"window-{task.start:06d}",
+            "rank": rank, "questions": 0, "status": "review", "reason": "no_alternative",
+        }
+    backend = session.backend if session else JevBackend()
+    size = getattr(backend, "request_bytes", None)
+    planned_bytes = 0 if size else None
+    requests = 0
+    for batch, query in plan_requests(tasks, mode, backend=backend, audit_batch_size=audit_batch_size):
+        requests += 1
+        if size:
+            planned_bytes += size(query)
+        response = session.ask(query) if session else {"status": "review", "reason": "local_only"}
+        for n, task in enumerate(batch, 1):
+            info = by_start[task.start]
+            del info["reason"]
+            info.update(request=requests, questions=1 if mode == "audit" else len(query.questions))
+            if "answers" not in response:
                 info.update(response)
-                if "answers" in response:
-                    info.update(interpret(query, response["answers"], window, threshold))
-        items.append(info)
-    items.sort(key=lambda item: item["pairs"][0])
+            elif mode == "audit":
+                name = f"w{n}"
+                info.update(key=response["key"], origin=response["origin"], question=name)
+                info.update(interpret_audit(response["answers"][name]["noul"], threshold))
+            else:
+                info.update(response)
+                info.update(interpret(query, response["answers"], task.window, threshold))
+    items = sorted(by_start.values(), key=lambda item: item["pairs"][0])
     return {
         "version": 1, "pair_count": len(alignment.pairs), "score_kind": alignment.score_kind,
         "locked_pairs": sum(p.locked for p in alignment.pairs),
-        "planned_requests": sum(bool(t["questions"]) for t in items),
+        "planned_requests": requests, "planned_request_bytes": planned_bytes,
+        **({"audit_batch_size": audit_batch_size} if mode == "audit" else {}),
         "planned_questions": sum(t["questions"] for t in items),
         "stride": stride, "candidates": candidates, "mode": mode, "threshold": threshold,
         "usage": session.summary() if session else {"mode": "off", "requests": 0, "estimated_usd": 0.0},
@@ -172,7 +206,9 @@ def main() -> None:
     parser.add_argument("--html", type=Path, help="Optional local two-column review page containing book text")
     parser.add_argument("--stride", type=int, default=32, help="Spot-check interval, or 0 to disable")
     parser.add_argument("--candidates", type=int, default=5)
-    parser.add_argument("--mode", choices=("links", "paths"), default="links")
+    parser.add_argument("--mode", choices=("links", "paths", "audit"), default="links",
+                        help="Audit checks the current pairing without suggesting replacements")
+    parser.add_argument("--audit-batch-size", type=int, help="Audit windows per request, 1–8 (default 4)")
     parser.add_argument("--threshold", type=float, default=0.85, help="Advisory only. Never applies changes")
     parser.add_argument("--dm", choices=("off", "replay", "jev"), default="off",
                         help="Only jev uploads the selected windows to TypeSafe and may incur charges")
@@ -181,6 +217,8 @@ def main() -> None:
     parser.add_argument("--max-input-tokens", type=int, default=200_000)
     parser.add_argument("--max-usd", default="0.01")
     args = parser.parse_args()
+    if args.audit_batch_size is not None and args.mode != "audit":
+        parser.error("--audit-batch-size requires --mode audit")
     if args.dm == "jev" and not os.environ.get("TYPESAFE_API_KEY"):
         parser.error("Live Jev requires TYPESAFE_API_KEY")
     session = None
@@ -193,10 +231,13 @@ def main() -> None:
         _, result = write_review_artifacts(
             args.alignment, args.output, args.html, session=session, mode=args.mode,
             threshold=args.threshold, stride=args.stride, candidates=args.candidates,
+            audit_batch_size=4 if args.audit_batch_size is None else args.audit_batch_size,
         )
     except (ValueError, InvalidOperation, OSError) as error:
         parser.error(str(error))
-    print(json.dumps({key: result[key] for key in ("counts", "planned_requests", "planned_questions", "usage")}))
+    print(json.dumps({key: result[key] for key in (
+        "counts", "planned_requests", "planned_questions", "planned_request_bytes", "usage",
+    )}))
 
 
 if __name__ == "__main__":

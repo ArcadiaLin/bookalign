@@ -113,6 +113,27 @@ uv run python -m benchmarks.review_budget --suite benchmarks/mini.json --cache-d
 
 日中等量删增的净改善 40 段，包含修对 47 段、改错 7 段。固定参数后平移 3、7、16 段，错配分别从 91、73、65 降到 43、39、41。同位置的日中拆合分别从 9、10、9 变为 12、9、7。英中三种场景在这些位置均未受锚点影响。它们是同两部作品上的位置复测，尚无独立留出书籍。可用 `--engine length-anchors` 重新跑预算曲线。
 
+### 同一批疑点要发多少请求
+
+```sh
+uv run python -m benchmarks.review_budget --example ja --mode links --caps 20 1000
+uv run python -m benchmarks.review_budget --example ja --mode audit --audit-batch-size 1 --caps 20 1000
+uv run python -m benchmarks.review_budget --example ja --mode audit --audit-batch-size 4 --caps 20 1000
+```
+
+将 `ja` 替换为 `en` 可复测英中。下表基于 `length-rules`、`shift`、偏移 0 的完整队列。本地序列化各模式实际会提交的 JSON，0 次外部请求。批次最多 4 窗并受 24,000 字节限制。
+
+| 任务 | 日中请求数 | 日中问题数 | 日中总字节 | 英中请求数 | 英中问题数 | 英中总字节 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 逐段选范围 `links` | 75 | 800 | 705,112 | 168 | 1,660 | 1,413,188 |
+| 整窗选路径 `paths` | 75 | 150 | 498,012 | 168 | 336 | 991,800 |
+| 单窗判断 `audit` | 75 | 75 | 447,658 | 168 | 168 | 887,195 |
+| 多窗判断 `audit` | 23 | 75 | 445,266 | 47 | 168 | 881,629 |
+
+这批窗口包含日中 74 个错段中的 73 个，英中 218 个中的 202 个。筛查模式只问当前配对是否成立。合并请求主要减少往返次数，减少问题才明显降低上传量。字节数、请求数均不能代替计费 Token，也不能推断哪种模式的判断更准。
+
+只运行 `audit` 规划时，`source_errors_seen` 只数请求覆盖到的原始错段，所有窗口都算未答。加 `--cache-dir` 时，`audit_counts` 交叉统计 `flag`、`review`、`agree` 和参考路径判定的 `wrong`、`correct`。尤其要看 `agree_wrong`（漏报）和 `flag_correct`（误报）。缓存未命中单列为 `unanswered_windows`。
+
 ### 德法句级交叉检查
 
 ```sh
