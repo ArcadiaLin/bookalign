@@ -40,7 +40,7 @@ def apply_corrections(alignment: AlignmentResult, edits: dict, *, alignment_sha2
     stride, candidates = edits.get("stride"), edits.get("candidates")
     if type(stride) is not int or type(candidates) is not int:
         raise ValueError("Invalid review settings")
-    tasks = plan_reviews(alignment, stride=stride, candidates=candidates)
+    tasks = plan_reviews(alignment, stride=stride, candidates=candidates, pair_range=edits.get("pair_range"))
     windows = {f"window-{t.start:06d}": t for t in tasks}
     changes = []
     for edit in edits["edits"]:

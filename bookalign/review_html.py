@@ -29,6 +29,7 @@ def write_review_html(alignment: AlignmentResult, report: dict, output: Path) ->
     payload = {
         "version": 1, "windows": windows,
         "source_lang": alignment.source_lang, "target_lang": alignment.target_lang,
+        **({"pair_range": report["pair_range"]} if "pair_range" in report else {}),
         **{k: report[k] for k in ("alignment_sha256", "stride", "candidates", "locked_pairs")},
     }
     encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)

@@ -232,7 +232,7 @@ const text = (tag,value,cls="") => {
   el.textContent = value;
   return el;
 };
-const reasons = {one_sided:"单边段落",low_margin:"路径代价接近",split_merge:"拆分与合并",spot_check:"间隔抽检"};
+const reasons = {one_sided:"单边段落",low_margin:"路径代价接近",split_merge:"拆分与合并",spot_check:"间隔抽检",manual:"指定范围校对"};
 const waiting = {
   local_only:"本地规则标记", cache_miss:"本地无缓存", budget:"预算已用完",
   possible_mismatch:"模型提示错位", uncertain_audit:"模型无法确定",
@@ -397,6 +397,7 @@ function openWindow(i) {
   $("prev").disabled=n<=0;
   $("next").disabled=n===order.length-1;
   $("place").textContent="窗口 "+label(i)+" / "+items.length+"　·　"+(w.side==="target"?"译文":"原文")+" · 文档 "+(w.spine+1)+" · 第 "+(w.paragraph+1)+" 段起";
+  $("place").title="配对区间　--pair-range "+w.pairs.join(" ");
   $("title").textContent=reason(w);
   const probability = w.agreement_probability!==undefined ?
     "　模型同意原配对的概率 "+Math.round(100*w.agreement_probability)+"%（未经校准）" :

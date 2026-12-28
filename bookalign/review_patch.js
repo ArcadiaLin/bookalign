@@ -27,12 +27,14 @@ function makePatch(data, decisions) {
       id:w.id,pairs:w.pairs,original:w.candidates[0],path:decisions.get(w.id)
     });
   }
-  return {version:1,alignment_sha256:data.alignment_sha256,stride:data.stride,candidates:data.candidates,edits};
+  return {version:1,alignment_sha256:data.alignment_sha256,stride:data.stride,candidates:data.candidates,
+    ...(data.pair_range ? {pair_range:data.pair_range} : {}),edits};
 }
 
 function readPatch(data, incoming) {
   const byId = new Map(data.windows.map(w=>[w.id,w]));
   if(incoming.version!==1||incoming.alignment_sha256!==data.alignment_sha256||
+     JSON.stringify(incoming.pair_range)!==JSON.stringify(data.pair_range)||
      incoming.stride!==data.stride||incoming.candidates!==data.candidates||!Array.isArray(incoming.edits)||
      !incoming.edits.length) throw Error();
   const changes=new Map();

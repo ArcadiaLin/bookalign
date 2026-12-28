@@ -79,6 +79,7 @@ def review_windows(
     source: list[str], target: list[str], steps: Steps, margins: tuple[float, ...] | None,
     *, rules: bool, stride: int = 32, candidates: int = 5, diverse: bool = True,
     anchors: bool = False,
+    manual_range: tuple[int, int] | None = None,
 ) -> list[Window]:
     """Return half-open coordinates relative to one chapter or explicit slice."""
     if stride != 0 and stride < 6:
@@ -110,8 +111,15 @@ def review_windows(
             flags[index] = "low_margin"
         elif (a, b) != (1, 1) and (not margins or margins[index] <= 1.5):
             flags[index] = "split_merge"
+    if manual_range is not None:
+        start, stop = manual_range
+        if not 0 <= start < stop <= len(steps) or stop - start > 32:
+            raise ValueError("Select 1 to 32 steps in this chapter")
+        intervals = [(start, stop, ("manual",))]
+    else:
+        intervals = _intervals(flags, len(steps), stride)
     result = []
-    for start, stop, reasons in _intervals(flags, len(steps), stride):
+    for start, stop, reasons in intervals:
         i, _, j, _ = bounds[start]
         _, k, _, l = bounds[stop - 1]
         original = steps[start:stop]

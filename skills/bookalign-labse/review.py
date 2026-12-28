@@ -66,18 +66,35 @@ def _chapter_ranges(alignment: AlignmentResult):
         yield start, len(alignment.pairs)
 
 
-def plan_reviews(alignment: AlignmentResult, *, stride: int = 32, candidates: int = 5) -> list[ReviewTask]:
+def plan_reviews(
+    alignment: AlignmentResult, *, stride: int = 32, candidates: int = 5,
+    pair_range: tuple[int, int] | list[int] | None = None,
+) -> list[ReviewTask]:
+    if pair_range is not None and (
+        not isinstance(pair_range, (list, tuple)) or len(pair_range) != 2
+        or any(type(n) is not int for n in pair_range)
+        or not 0 <= pair_range[0] < pair_range[1] <= len(alignment.pairs)
+        or pair_range[1] - pair_range[0] > 32
+    ):
+        raise ValueError("Select 1 to 32 consecutive pairs using zero-based START and exclusive STOP")
     tasks = []
     for start, stop in _chapter_ranges(alignment):
+        local = None
+        if pair_range is not None:
+            if pair_range[0] < start or pair_range[1] > stop:
+                continue
+            local = pair_range[0] - start, pair_range[1] - start
         pairs = alignment.pairs[start:stop]
         left = [s.text for p in pairs for s in p.source]
         right = [s.text for p in pairs for s in p.target]
         steps = tuple((len(p.source), len(p.target)) for p in pairs)
         margins = tuple(p.score for p in pairs) if alignment.score_kind == "path_margin" else None
         for window in review_windows(left, right, steps, margins, rules=alignment.aligner_name != "length",
-                                     stride=stride, candidates=candidates,
+                                     stride=stride, candidates=candidates, manual_range=local,
                                      anchors=alignment.aligner_name == "length-anchors"):
             tasks.append(ReviewTask(start, left, right, window))
+    if pair_range is not None and len(tasks) != 1:
+        raise ValueError("Keep the pair range inside one chapter and slice, without crossing locked pairs")
     return tasks
 
 
@@ -132,12 +149,13 @@ def review(
     alignment: AlignmentResult, *, session: DecisionSession | None = None,
     mode: str = "links", threshold: float = 0.85, stride: int = 32, candidates: int = 5,
     audit_batch_size: int = 4,
+    pair_range: tuple[int, int] | list[int] | None = None,
 ) -> dict:
     if not 0.5 < threshold <= 1:
         raise ValueError("threshold must be in (0.5, 1]")
     if mode not in ("paths", "links", "audit"):
         raise ValueError("mode must be paths, links or audit")
-    tasks = list(prioritize(plan_reviews(alignment, stride=stride, candidates=candidates)))
+    tasks = list(prioritize(plan_reviews(alignment, stride=stride, candidates=candidates, pair_range=pair_range)))
     by_start = {}
     for rank, task in enumerate(tasks, 1):
         by_start[task.start] = {
@@ -170,6 +188,7 @@ def review(
     return {
         "version": 1, "pair_count": len(alignment.pairs), "score_kind": alignment.score_kind,
         "locked_pairs": sum(p.locked for p in alignment.pairs),
+        **({"pair_range": list(pair_range)} if pair_range is not None else {}),
         "planned_requests": requests, "planned_request_bytes": planned_bytes,
         **({"audit_batch_size": audit_batch_size} if mode == "audit" else {}),
         "planned_questions": sum(t["questions"] for t in items),
@@ -206,6 +225,8 @@ def main() -> None:
     parser.add_argument("--html", type=Path, help="Optional local two-column review page containing book text")
     parser.add_argument("--stride", type=int, default=32, help="Spot-check interval, or 0 to disable")
     parser.add_argument("--candidates", type=int, default=5)
+    parser.add_argument("--pair-range", type=int, nargs=2, metavar=("START", "STOP"),
+                        help="Inspect only this zero-based half-open range of up to 32 pairs within a slice")
     parser.add_argument("--mode", choices=("links", "paths", "audit"), default="links",
                         help="Audit checks the current pairing without suggesting replacements")
     parser.add_argument("--audit-batch-size", type=int, help="Audit windows per request, 1–8 (default 4)")
@@ -231,6 +252,7 @@ def main() -> None:
         _, result = write_review_artifacts(
             args.alignment, args.output, args.html, session=session, mode=args.mode,
             threshold=args.threshold, stride=args.stride, candidates=args.candidates,
+            pair_range=args.pair_range,
             audit_batch_size=4 if args.audit_batch_size is None else args.audit_batch_size,
         )
     except (ValueError, InvalidOperation, OSError) as error:

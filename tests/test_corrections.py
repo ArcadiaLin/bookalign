@@ -104,6 +104,39 @@ def test_manual_selection_locks_units_preserves_order_and_never_overwrites(tmp_p
             apply_file(source, edits, output)
 
 
+def test_selected_range_can_review_continuous_drift_across_automatic_windows():
+    alignment = _alignment()
+    alignment.pairs = [deepcopy(p) for _ in range(5) for p in alignment.pairs]
+    for i, pair in enumerate(alignment.pairs):
+        pair.source[0].paragraph_idx = pair.target[0].paragraph_idx = i
+    assert not review(alignment, stride=0)["windows"]
+    report = review(alignment, stride=0, pair_range=(2, 21))
+    window, = report["windows"]
+    assert window["pairs"] == report["pair_range"] == [2, 21]
+    assert window["reasons"] == ("manual",)
+    patch = {"version": 1, "alignment_sha256": "x", "stride": 0, "candidates": 5,
+             "pair_range": [2, 21], "edits": [{
+                 "id": window["id"], "pairs": window["pairs"], "original": window["candidates"][0],
+                 "path": "1:0 0:1 " + "1:1 " * 18,
+             }]}
+    new = apply_corrections(alignment, patch, alignment_sha256="x")
+    assert new.pairs[:2] == alignment.pairs[:2] and new.pairs[22:] == alignment.pairs[21:]
+    assert all(p.locked for p in new.pairs[2:22])
+    for invalid in ([0, 33], [-1, 3], [1, 1], [False, 1], [4, 45], "1 4", [2, 20]):
+        with pytest.raises(ValueError):
+            apply_corrections(alignment, {**patch, "pair_range": invalid}, alignment_sha256="x")
+    for split in ("locked", "job", "chapter"):
+        copy = deepcopy(alignment)
+        if split == "locked":
+            copy.pairs[9].locked = True
+        elif split == "job":
+            copy.pairs[9].job_id = "new"
+        else:
+            copy.pairs[9].source[0].chapter_idx += 1
+        with pytest.raises(ValueError, match="chapter"):
+            review(copy, pair_range=(2, 21))
+
+
 def test_portable_review_page_only_embeds_text_without_executable_markup(tmp_path):
     original = _alignment()
     original.pairs[0].source[0].text = '</script><img src="https://invalid" onerror="alert(1)"> & あ'
@@ -163,6 +196,11 @@ assert.throws(() => readPatch(data,{...patch,edits:[...patch.edits,...patch.edit
 assert.throws(() => readPatch(data,{...patch,edits:[{...patch.edits[0],path:"1:1"}]}));
 const out = makePatch(data,choices);
 assert.deepEqual(out,patch);
+const selected = {...data, pair_range:data.windows[0].pairs, windows:[data.windows[0]]};
+const one = makePatch(selected,new Map([[selected.windows[0].id,selected.windows[0].candidates[0]]]));
+assert.deepEqual(one.pair_range,selected.pair_range);
+assert.deepEqual(makePatch(selected,readPatch(selected,one)),one);
+assert.throws(() => readPatch(data,one));
 console.log(JSON.stringify(out));
 """
     js = subprocess.run(["node", "-e", program, str(logic)], input=json.dumps([data, expected]),

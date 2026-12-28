@@ -33,7 +33,7 @@ def inspect_queue(source: Path, report_path: Path, *, window_id: str | None = No
     rows = []
     for item in selected:
         start, stop = item["pairs"]
-        if not 0 <= start < stop <= len(alignment.pairs) or stop - start > 12:
+        if not 0 <= start < stop <= len(alignment.pairs) or stop - start > 32:
             raise ValueError("Invalid review window")
         row = {k: item[k] for k in ("id", "rank", "pairs", "reasons", "status", "reason", "candidates",
                                     "suggested_path", "valid_probability", "weakest_choice",
