@@ -256,7 +256,7 @@ const text = (tag,value,cls="") => {
 const reasons = {one_sided:"单边段落",low_margin:"路径代价接近",split_merge:"拆分与合并",spot_check:"间隔抽检",manual:"指定范围校对"};
 Object.assign(reasons,{queue_mismatch:"逐行核对发现疑点",uncertain_rows:"配对仍待核实"});
 const waiting = {
-  local_only:"本地规则标记", cache_miss:"本地无缓存", budget:"预算已用完",
+  local_only:"仅本地预览", cache_miss:"本地无缓存", budget:"预算已用完",
   possible_mismatch:"模型提示错位", uncertain_audit:"模型无法确定",
   conflicting_decisions:"筛查和逐段判断不一致",
   uncertain_chapter:"章节仍待核对",uncertain_rows:"证据不足",isolated_mismatch:"请检查相邻配对",
@@ -413,19 +413,24 @@ function showCoverage() {
   const names={hold:"暂停，先核对章节",agree:"章节相符",uncertain:"章节存疑",one_sided:"单侧内容",
     pending:"未取得判断",bypassed:"略过章节判断"};
   panel.hidden=false;
-  panel.open=!items.length||held>0;
-  panel.classList.toggle("warn",!!(held||c.unchecked_pairs||c.unanswered_followups));
+  panel.open=!items.length||held>0||c.mostly_gap_blocks>0;
+  panel.classList.toggle("warn",!!(held||c.unchecked_pairs||c.unanswered_followups||c.mostly_gap_blocks));
   $("coverage").textContent="章节与进度　·　核对 "+c.screened_pairs+" / "+c.selected_pairs+" 个配对　·　锁定 "+
     c.locked_pairs+"　·　未核对 "+c.unchecked_pairs+(held?"　·　暂停 "+held+" 处":"")+
     (c.unanswered_followups?"　·　追问未完成 "+c.unanswered_followups+" 次":"");
   list.append(text("p","文档编号从 1 开始。配对区间从 0 开始，不含终点。章节概率来自抽样，未经校准。","muted"));
   if(c.first_unchecked_pair!==null) list.append(text("p","首个未核对配对　"+c.first_unchecked_pair,"signal"));
+  if(data.focus) list.append(text("p","抽检与疑点复查 · 未选中 "+c.not_selected_pairs+" 个配对，计入未核对。","muted"));
+  if(c.mostly_gap_blocks) list.append(text("p","有 "+c.mostly_gap_blocks+
+    " 个区间过半配对只有单侧文字。请先检查选章和抽取范围。","signal"));
   for(const s of data.skipped) if(s.reason==="cross_chapter")
     list.append(text("p","配对 "+s.pairs[0]+" 横跨章节，请先核对边界。","signal"));
   if(c.retained_source||c.retained_target) list.append(text("p","另有 "+c.retained_source+" 个原文单元、"+
     c.retained_target+" 个译文单元在配对之外，本轮未检查。","muted"));
   const doc=n=>n===null?"—":n+1;
-  for(const block of data.chapters) {
+  const priority=new Map(c.check_first.map((b,i)=>[b.block,i]));
+  const ordered=[...data.chapters].sort((a,b)=>(priority.get(a.block)??Infinity)-(priority.get(b.block)??Infinity));
+  for(const block of ordered) {
     const row=text("div","","chapter"), [start,stop]=block.pairs;
     const other=block.comparison?.options?.find(o=>o.block===block.comparison.preferred_block);
     row.append(text("strong","文档 "+doc(block.source_spine)+" ↔ "+doc(block.target_spine)),
@@ -433,6 +438,17 @@ function showCoverage() {
       text("span",names[block.status]+(block.probability!==undefined?" "+percent(block.probability):""),
         block.status==="hold"?"signal":""));
     if(block.reason) row.append(text("span",waiting[block.reason]||block.reason,"muted"));
+    if(block.source_only_pairs||block.target_only_pairs)
+      row.append(text("span","仅原文 "+block.source_only_pairs+" · 仅译文 "+block.target_only_pairs,
+        block.mostly_gaps?"signal":"muted"));
+    if(block.unselected?.length) {
+      const omitted=text("details","");
+      omitted.append(text("summary","未选中 "+(stop-start-block.planned_pairs)+" 个配对"),
+        text("p",block.unselected.map(r=>"["+r.join(", ")+")").join("　")));
+      row.append(omitted);
+    }
+    for(const [a,b] of block.oversized_ranges||[])
+      row.append(text("span","单组过长，另查 --level unit --pair-range "+a+" "+b,"signal"));
     if(other&&other.block!==block.block) row.append(text("span","另查译文文档 "+doc(other.target_spine)+
       "（"+percent(other.probability)+"）","signal"));
     if(block.comparison?.reason) row.append(text("span","邻章对照未完成 · "+

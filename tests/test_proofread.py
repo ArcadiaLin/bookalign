@@ -367,3 +367,26 @@ def test_ambiguous_compact_options_get_one_text_comparison_within_budget(tmp_pat
     assert [t["options"] for t in window["trace"]] == ["labels", "text"]
     assert window["status"] == "suggest"
     assert complete["usage"]["cache_hits"] == 3 and complete["usage"]["requests"] == 1
+
+
+def test_focus_samples_quiet_spans_and_reports_chapter_imbalance_before_spending(tmp_path):
+    texts = [f"clean-{n}" for n in range(100)]
+    book = draft(texts, texts)
+    book.pairs += draft(["extra", "gap", "same"], ["", "", "same"], chapter=1).pairs
+    plan = proofread(book, focus=True)
+    assert plan["coverage"]["check_first"] == [{"block": 1, "pairs": [100, 103], "reason": "mostly_gaps"}]
+    assert plan["coverage"]["mostly_gap_blocks"] == 1
+    assert plan["planned_requests"] < proofread(book)["planned_requests"]
+    dm = session(tmp_path)
+    checked = proofread(book, session=dm, focus=True)
+    coverage = checked["coverage"]
+    assert 0 < coverage["not_selected_pairs"] == coverage["unchecked_pairs"] < len(book.pairs)
+    assert sum(b - a for a, b in checked["chapters"][0]["unselected"]) == coverage["not_selected_pairs"]
+    assert checked["chapters"][0]["focus"][0]["reasons"] == ["spot_check"]
+    assert checked["chapters"][1]["source_only_pairs"] == 2
+    assert coverage["unchecked_pairs"] + coverage["screened_pairs"] == len(book.pairs)
+    assert "clean-0'" not in str([q.state for q in dm.backend.asked if q.mode == "proof_rows"])
+    # A sampled middle of a longer drift cannot pose as a self-contained repair.
+    part = proofread(shifted(70), scope="rows", focus=True, session=session(tmp_path))
+    assert part["windows"] and all(w["reason"] == "incomplete_context" for w in part["windows"])
+    assert all(r["stage"] == "rows" for r in part["requests"])

@@ -39,9 +39,10 @@ def write_review_html(alignment: AlignmentResult, report: dict, output: Path) ->
         from align.queues import build_queues
         from proof_queries import samples
 
-        chapters = [{k: v for k, v in c.items() if k != "checks"} for c in report["chapters"]]
+        chapters = [{k: v for k, v in c.items() if k not in ("checks", "focus")} for c in report["chapters"]]
         for chapter in chapters:
-            if chapter["status"] in ("agree", "bypassed") and report["scope"] != "chapters":
+            if (chapter["status"] in ("agree", "bypassed") and report["scope"] != "chapters"
+                    and not chapter["mostly_gaps"]):
                 continue
             block = build_queues(alignment, *chapter["pairs"], report["level"])
             chapter["preview"] = {"source": samples(block.left), "target": samples(block.right)}
@@ -50,7 +51,8 @@ def write_review_html(alignment: AlignmentResult, report: dict, output: Path) ->
                 other = build_queues(alignment, *chapters[preferred]["pairs"], report["level"])
                 chapter["preview"]["neighbor"] = samples(other.right)
         payload.update(kind="proofread", selection=report["selection"], coverage=report["coverage"],
-                       scope=report["scope"], level=report["level"], chapters=chapters, skipped=report["skipped"])
+                       scope=report["scope"], level=report["level"], focus=report["focus"],
+                       chapters=chapters, skipped=report["skipped"])
     encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     encoded = encoded.replace("&", r"\u0026").replace("<", r"\u003c").replace(">", r"\u003e")
     page = Path(__file__).with_name("review_template.html").read_text(encoding="utf-8")

@@ -75,6 +75,28 @@ def _intervals(flags: dict, total: int, stride: int):
         cursor = stop
 
 
+def review_intervals(
+    steps: Steps, margins: tuple[float, ...] | None, *, stride: int = 32, addition=None,
+):
+    """Share risk and spot-check selection without having to generate alternative paths."""
+    if type(stride) is not int or (stride != 0 and stride < 6):
+        raise ValueError("Use a stride of at least 6 or 0 to disable spot checks")
+    if margins is not None and len(steps) != len(margins):
+        raise ValueError("Expected one margin per path step")
+    threshold = max(0.6, median(margins) * 0.25) if margins else 0.0
+    flags = {}
+    for index, (a, b) in enumerate(steps):
+        if not (a and b):
+            if (addition and margins and margins[index] > 3.0 and a + b == 1 and addition(index)):
+                continue
+            flags[index] = "one_sided"
+        elif margins and margins[index] <= threshold:
+            flags[index] = "low_margin"
+        elif (a, b) != (1, 1) and (not margins or margins[index] <= 1.5):
+            flags[index] = "split_merge"
+    return _intervals(flags, len(steps), stride)
+
+
 def review_windows(
     source: list[str], target: list[str], steps: Steps, margins: tuple[float, ...] | None,
     *, rules: bool, stride: int = 32, candidates: int = 5, diverse: bool = True,
@@ -95,29 +117,20 @@ def review_windows(
         return []
     if (bounds[-1][1], bounds[-1][3]) != (len(source), len(target)):
         raise ValueError("Path does not cover the provided window")
-    threshold = max(0.6, median(margins) * 0.25) if margins else 0.0
     model = LengthCosts(source, target, rules=rules)
     hints = lexical_anchors(source, target) if anchors else {}
-    flags = {}
-    for index, (a, b) in enumerate(steps):
-        if not (a and b):
-            i, _, j, _ = bounds[index]
-            if rules and margins and margins[index] > 3.0 and a + b == 1:
-                item = model.src[1][i] if a else model.tgt[1][j]
-                if item.addition:
-                    continue
-            flags[index] = "one_sided"
-        elif margins and margins[index] <= threshold:
-            flags[index] = "low_margin"
-        elif (a, b) != (1, 1) and (not margins or margins[index] <= 1.5):
-            flags[index] = "split_merge"
+
+    def is_addition(index):
+        i, k, j, _ = bounds[index]
+        return (model.src[1][i] if k > i else model.tgt[1][j]).addition
+
     if manual_range is not None:
         start, stop = manual_range
         if not 0 <= start < stop <= len(steps) or stop - start > 32:
             raise ValueError("Select 1 to 32 steps in this chapter")
         intervals = [(start, stop, ("manual",))]
     else:
-        intervals = _intervals(flags, len(steps), stride)
+        intervals = review_intervals(steps, margins, stride=stride, addition=is_addition if rules else None)
     result = []
     for start, stop, reasons in intervals:
         i, _, j, _ = bounds[start]

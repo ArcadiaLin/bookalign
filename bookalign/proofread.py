@@ -10,6 +10,7 @@ from pathlib import Path
 
 from bookalign.align.path import encode
 from bookalign.align.queues import Queues, Row, build_queues, expand_path, reciprocal_prefix
+from bookalign.align.windows import review_intervals
 from bookalign.decision_session import DecisionSession, JevBackend
 from bookalign.models.types import AlignmentResult
 from bookalign.proof_queries import chapter_query, neighbor_query, queue_answers, queue_query, row_query
@@ -230,21 +231,60 @@ def _window(alignment, block, rows, checks, requests, lookahead, threshold, chap
     return window
 
 
-def _screen(alignment, block, entry, requests, batch_size, lookahead, threshold):
-    checks, windows = [], []
+def _plan_rows(alignment, block, entry, focus):
+    """Use the same local selection as review, projected onto the chosen grain."""
+    first, last = block.bounds
+    pairs = alignment.pairs[first:last]
+    entry["source_only_pairs"] = sum(not p.target for p in pairs)
+    entry["target_only_pairs"] = sum(not p.source for p in pairs)
+    entry["mostly_gaps"] = (entry["source_only_pairs"] + entry["target_only_pairs"]) * 2 > len(pairs)
+    entry["largest_group"] = max(r.stop - r.start for r in block.rows)
+    if not focus:
+        entry["planned_pairs"] = last - first
+        return [(0, len(block.rows))]
+
+    steps = tuple((r.k - r.i, r.l - r.j) for r in block.rows)
+    margins = None
+    if alignment.score_kind == "path_margin":
+        margins = tuple(min(p.score for p in alignment.pairs[r.start:r.stop]) for r in block.rows)
+    runs = []
+    entry["focus"] = []
+    for start, stop, reasons in review_intervals(steps, margins):
+        bounds = [block.rows[start].start, block.rows[stop - 1].stop]
+        entry["focus"].append({"pairs": bounds, "reasons": list(reasons)})
+        if runs and start == runs[-1][1]:
+            runs[-1] = (runs[-1][0], stop)
+        else:
+            runs.append((start, stop))
+    entry["planned_pairs"] = sum(block.rows[b - 1].stop - block.rows[a].start for a, b in runs)
+    gaps = zip([0, *(b for _, b in runs)], [*(a for a, _ in runs), len(block.rows)])
+    entry["unselected"] = [
+        [block.rows[a].start, block.rows[b - 1].stop] for a, b in gaps if a < b
+    ]
+    return runs
+
+
+def _screen(alignment, block, entry, requests, batch_size, lookahead, threshold, runs):
+    checks = [{"pairs": [r.start, r.stop], "reason": "not_selected"} for r in block.rows]
+    windows = []
 
     def make(rows):
         return row_query(block, rows)
 
-    for rows, query in requests.batches(block.rows, batch_size, make):
-        req, answers = requests.ask(query, [[rows[0].start, rows[-1].stop]])
-        for pos, row in enumerate(rows, 1):
-            check = {"pairs": [row.start, row.stop], "request": req["number"]}
-            if answers:
-                check["agreement_probability"] = answers[f"r{pos}"]["noul"]
-            else:
-                check["reason"] = req["reason"]
-            checks.append(check)
+    for begin, end in runs:
+        index = begin
+        for rows, query in requests.batches(block.rows[begin:end], batch_size, make):
+            req, answers = requests.ask(query, [[rows[0].start, rows[-1].stop]])
+            if req.get("reason") == "oversized_window":
+                entry.setdefault("oversized_ranges", []).append([rows[0].start, rows[-1].stop])
+            for pos, row in enumerate(rows, 1):
+                check = {"pairs": [row.start, row.stop], "request": req["number"]}
+                if answers:
+                    check["agreement_probability"] = answers[f"r{pos}"]["noul"]
+                else:
+                    check["reason"] = req["reason"]
+                checks[index] = check
+                index += 1
     entry["checks"] = checks
     for start, stop in _regions(checks, threshold):
         bounded = ((start == 0 or "agreement_probability" in checks[start - 1])
@@ -294,6 +334,8 @@ def _coverage(alignment, start, stop, chapters, skipped, log):
         scanned += checked
     pending.extend(s["pairs"][0] for s in skipped if s["reason"] != "locked")
     locked = sum(s["reason"] == "locked" for s in skipped)
+    priorities = [c for c in chapters if c["status"] == "hold" or c["mostly_gaps"] or c.get("oversized_ranges")]
+    priorities.sort(key=lambda c: (c["status"] != "hold", not c["mostly_gaps"], c["block"]))
     missed = [r for r in log if "reason" in r]
     return {
         "selected_pairs": stop - start, "locked_pairs": locked, "screened_pairs": scanned,
@@ -301,6 +343,13 @@ def _coverage(alignment, start, stop, chapters, skipped, log):
         "first_unchecked_pair": min(pending, default=None),
         "unanswered_by_reason": dict(Counter(r["reason"] for r in missed)),
         "unanswered_followups": sum(r["stage"] in ("neighbors", "links") for r in missed),
+        "not_selected_pairs": sum(c["pairs"][1] - c["pairs"][0] - c["planned_pairs"] for c in chapters),
+        "oversized_ranges": sum(len(c.get("oversized_ranges", [])) for c in chapters),
+        "mostly_gap_blocks": sum(c["mostly_gaps"] for c in chapters),
+        "check_first": [
+            {"block": c["block"], "pairs": c["pairs"], "reason": "chapter_hold" if c["status"] == "hold"
+             else "mostly_gaps" if c["mostly_gaps"] else "oversized_window"} for c in priorities[:5]
+        ],
         "cross_chapter_pairs": sum(s["reason"] == "cross_chapter" for s in skipped),
         "retained_source": len(alignment.retained_source_segments),
         "retained_target": len(alignment.retained_target_segments),
@@ -309,7 +358,8 @@ def _coverage(alignment, start, stop, chapters, skipped, log):
 
 def proofread(
     alignment: AlignmentResult, *, session: DecisionSession | None = None,
-    scope: str = "full", level: str = "paragraph", batch_size: int = 8, lookahead: int = 4,
+    scope: str = "full", level: str = "paragraph", focus: bool = False,
+    batch_size: int = 8, lookahead: int = 4,
     threshold: float = 0.85, pair_range: tuple[int, int] | list[int] | None = None,
 ) -> dict:
     """Read the draft only. Each screened pair belongs to one and only one check."""
@@ -337,21 +387,22 @@ def proofread(
          "source_units": len(b.left), "target_units": len(b.right), "rows": len(b.rows)}
         for n, b in enumerate(blocks)
     ]
+    runs = [_plan_rows(alignment, b, c, focus) for b, c in zip(blocks, chapters, strict=True)]
     requests = _Requests(session)
     _chapter_pass(blocks, chapters, requests, scope, threshold)
     windows = []
     if scope != "chapters":
-        for block, entry in zip(blocks, chapters, strict=True):
+        for block, entry, selected in zip(blocks, chapters, runs, strict=True):
             if entry["status"] in ("one_sided", "hold"):
                 continue
             if entry["status"] == "pending" and session is not None:
                 continue
-            windows.extend(_screen(alignment, block, entry, requests, batch_size, lookahead, threshold))
+            windows.extend(_screen(alignment, block, entry, requests, batch_size, lookahead, threshold, selected))
     for rank, window in enumerate(sorted(windows, key=lambda w: w["minimum_row_probability"]), 1):
         window["rank"] = rank
     return {
         "version": 1, "mode": "proofread", "pair_count": count, "score_kind": alignment.score_kind,
-        "scope": scope, "level": level, "selection": [start, stop], "batch_size": batch_size,
+        "scope": scope, "level": level, "focus": focus, "selection": [start, stop], "batch_size": batch_size,
         "lookahead": lookahead, "threshold": threshold, "locked_pairs": sum(p.locked for p in alignment.pairs),
         "coverage": _coverage(alignment, start, stop, chapters, skipped, requests.log),
         "chapters": chapters, "skipped": skipped, "requests": requests.log,
@@ -374,6 +425,8 @@ def main() -> None:
                         help="Check sections then rows, just sections, or rows of already verified sections")
     parser.add_argument("--level", choices=("paragraph", "unit"), default="paragraph",
                         help="Combine sentence pairs at paragraph boundaries or use the original segments")
+    parser.add_argument("--focus", action="store_true",
+                        help="Only screen local risk areas and sparse samples. Skipped pairs remain unchecked.")
     parser.add_argument("--pair-range", type=int, nargs=2, metavar=("START", "STOP"),
                         help="Restrict both sides to these original pairs, zero-based and stop exclusive")
     parser.add_argument("--batch-size", type=int, default=8, help="Row questions per request, 1–24")
@@ -384,7 +437,7 @@ def main() -> None:
     try:
         _, report = write_review_artifacts(
             args.alignment, args.output, args.html, evaluator=proofread, session=decision_session(parser, args),
-            scope=args.scope, level=args.level, pair_range=args.pair_range,
+            scope=args.scope, level=args.level, focus=args.focus, pair_range=args.pair_range,
             batch_size=args.batch_size, lookahead=args.lookahead, threshold=args.threshold,
         )
     except (ValueError, InvalidOperation, OSError) as error:
