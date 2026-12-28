@@ -2,6 +2,8 @@
 
 从仓库根目录运行。默认只用基础依赖。命令中的 `uv run` 可换成已激活的 Python 3.12 环境。
 
+要模拟对齐前的跨文件选章，可[离线检查两个接缝](../docs/structure-diagnostics.md#离线体验一次-dm-复核)。[原创小样](structure_demo.py)把真实续文和无关插页放在相似的位置。[重放记录](structure_replay/)只含版本、请求指纹、选项概率与用量。
+
 想先试决策模型，可[离线重放 Gemini Decision 1 实测](gemini_replay/README.md)。12 个原创片段含 6 个已知错位。单独筛查、逐段提问和筛查后追问有不同的请求数、Token 用量和拒答情况。
 
 ```sh

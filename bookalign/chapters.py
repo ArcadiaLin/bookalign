@@ -399,18 +399,21 @@ def _looks_like_paratext(chapter: ExtractedChapter) -> bool:
     return False
 
 
+def standalone_chapter_number(text: str) -> int | None:
+    label = re.sub(r'\s+', '', text)
+    match = re.fullmatch(r'第([一二三四五六七八九十百千〇零两兩]{1,12}|\d{1,8})章|chapter(\d{1,8})', label, re.I)
+    if match:
+        token = match[1] or match[2]
+        return int(token) if token.isdecimal() else _parse_cjk_numeral(token)
+    return None
+
+
 def chapter_number(chapter: ExtractedChapter) -> int | None:
     """An explicit, standalone chapter number. Do not treat dates or filenames as anchors."""
     labels = [getattr(chapter.doc, 'title', '') or '']
     if chapter.segments and chapter.segments[0].paratext_kind == 'chapter_heading':
         labels.append(chapter.segments[0].text)
-    numbers = set()
-    for text in labels:
-        label = re.sub(r'\s+', '', text)
-        match = re.fullmatch(r'第([一二三四五六七八九十百千〇零两兩]{1,12}|\d{1,8})章|chapter(\d{1,8})', label, re.I)
-        if match:
-            token = match[1] or match[2]
-            numbers.add(int(token) if token.isdecimal() else _parse_cjk_numeral(token))
+    numbers = {n for label in labels if (n := standalone_chapter_number(label)) is not None}
     return numbers.pop() if len(numbers) == 1 else None
 
 

@@ -1,0 +1,25 @@
+{
+  "key": "6cb0084232d526ce5b56cd44ebfddf31339530fb64a8d2a7b1460d1bb9e3e027",
+  "model": "gemini-decision-1",
+  "input_tokens": 385,
+  "answers": {
+    "item1": {
+      "type": "choice",
+      "choice": "consistent",
+      "probabilities": {
+        "conflict": 0.018700462034957434,
+        "unclear": 0.020724570775578745,
+        "consistent": 0.9605749671894639
+      }
+    },
+    "item2": {
+      "type": "choice",
+      "choice": "conflict",
+      "probabilities": {
+        "consistent": 0.004633173057789612,
+        "conflict": 0.9874189465654182,
+        "unclear": 0.007947880376792277
+      }
+    }
+  }
+}

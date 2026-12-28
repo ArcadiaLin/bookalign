@@ -1,0 +1,68 @@
+{
+  "version": 1,
+  "source_inventory_id": "45f84e3df3b79e93705b662b94067336a2625b1ebe4cde70168dce17e0f0f438",
+  "target_inventory_id": "5de54fd4a9aa291d7968ee9fcbcec3699deeee3724d058254e1b6cee3ae8e29c",
+  "jobs": [
+    {
+      "granularity": "paragraph",
+      "job_id": "edited-1",
+      "source": {
+        "chapter_id": "page0-xhtml",
+        "end_para": 3
+      },
+      "target": {
+        "chapter_id": "page0-xhtml"
+      }
+    },
+    {
+      "granularity": "paragraph",
+      "job_id": "edited-2",
+      "source": {
+        "chapter_id": "page0-xhtml",
+        "start_para": 4
+      },
+      "target": {
+        "chapter_id": "page1-xhtml"
+      }
+    },
+    {
+      "granularity": "paragraph",
+      "job_id": "edited-3",
+      "source": {
+        "chapter_id": "page1-xhtml",
+        "end_para": 3
+      },
+      "target": {
+        "chapter_id": "page2-xhtml"
+      }
+    },
+    {
+      "granularity": "paragraph",
+      "job_id": "edited-4",
+      "source": {
+        "chapter_id": "page1-xhtml",
+        "start_para": 4
+      },
+      "retain_reason": "translation_missing"
+    },
+    {
+      "granularity": "paragraph",
+      "job_id": "edited-5",
+      "target": {
+        "chapter_id": "page3-xhtml"
+      },
+      "retain_reason": "independent_insert"
+    },
+    {
+      "granularity": "paragraph",
+      "job_id": "edited-6",
+      "source": {
+        "chapter_id": "page2-xhtml"
+      },
+      "target": {
+        "chapter_id": "page4-xhtml"
+      }
+    }
+  ],
+  "unmatched": []
+}

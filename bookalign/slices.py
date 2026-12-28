@@ -255,7 +255,7 @@ def inspect_alignment(source: BookExtraction, target: BookExtraction, result: Al
 
 
 def _prepare(source: BookExtraction, target: BookExtraction, plan: dict | None,
-             default_level: str = "sentence"):
+             default_level: str = "sentence", *, allow_empty: bool = False):
     if not isinstance(plan, dict) or not plan:
         raise ValueError("slice_plan is required for production alignment")
     for side, extraction in (("source", source), ("target", target)):
@@ -264,7 +264,7 @@ def _prepare(source: BookExtraction, target: BookExtraction, plan: dict | None,
             raise ValueError(f"Changed {side} inventory. Regenerate the chapter plan for this edition.")
     key = "jobs" if "jobs" in plan else "pairs"
     jobs = plan.get(key)
-    if not isinstance(jobs, list) or not jobs:
+    if not isinstance(jobs, list) or (not jobs and not allow_empty):
         raise ValueError("slice_plan must contain non-empty jobs or pairs")
     src, tgt = _Inventory(source, "source"), _Inventory(target, "target")
     ids = set()

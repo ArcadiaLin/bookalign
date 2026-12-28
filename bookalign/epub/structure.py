@@ -116,11 +116,33 @@ def read_volume(path: Path, result: AlignmentResult, side: str, *, restore_print
     coverage = inspect_alignment_side(inventory, result, side)
     if coverage["partial_paragraphs"]:
         raise ValueError(f"Partial {side} paragraphs must be repaired before typesetting")
+    volume = _original_volume(book, inventory, side, coverage)
+    _check_blocks(volume)
+    _link_notes(volume, inventory, restore_printed_notes)
+    texts = {(sp, i): plain(n) for sp, items in volume.blocks.items() for i, n in items.items()}
+    counts = Counter(texts.values())
+    volume.campaigns = {pos for pos, text in texts.items() if pos not in volume.note_blocks
+                        and counts[text] > 1 and _PROMO.search(text)}
+    return volume
+
+
+def _original_volume(book, inventory, side, coverage, *, warnings=None):
     # Retain the original XML. EbookLib's HTML serialization can flatten ruby and SVG.
     docs = {}
     for spine, item in get_spine_documents(book):
         parser = etree.XMLParser(resolve_entities=False, no_network=True)
-        root = etree.fromstring(item.content, parser)
+        try:
+            root = etree.fromstring(item.content, parser)
+        except etree.XMLSyntaxError:
+            if warnings is None:
+                raise
+            # Only for diagnosis. Keep the original strict XML requirement for publishing.
+            from bookalign.epub.cfi import parse_item_xml
+
+            warnings.append({"code": "note_markup_recovered", "at": [spine]})
+            root = parse_item_xml(item)
+            if root is None:
+                raise ValueError("Unreadable note markup")
         docs[spine] = (item.get_name(), root)
     blocks = {spine: {} for spine in docs}
     for record in inventory.paragraph_segments:
@@ -129,16 +151,11 @@ def read_volume(path: Path, result: AlignmentResult, side: str, *, restore_print
         # Use fresh selectors, never XPath expressions from an imported draft.
         nodes = docs[spine][1].xpath(segment.element_xpath)
         if len(nodes) != 1 or index in blocks[spine]:
+            if warnings is not None:
+                warnings.append({"code": "note_scan_incomplete", "at": [spine, index]})
             raise ValueError(f"Ambiguous {side} paragraph at {(spine, index)}")
         blocks[spine][index] = nodes[0]
-    volume = Volume(language, get_metadata(book), docs, blocks, coverage, book)
-    _check_blocks(volume)
-    _link_notes(volume, inventory, restore_printed_notes)
-    texts = {(sp, i): plain(n) for sp, items in blocks.items() for i, n in items.items()}
-    counts = Counter(texts.values())
-    volume.campaigns = {pos for pos, text in texts.items() if pos not in volume.note_blocks
-                        and counts[text] > 1 and _PROMO.search(text)}
-    return volume
+    return Volume(inventory.language, get_metadata(book), docs, blocks, coverage, book)
 
 
 def _check_blocks(volume: Volume):
@@ -175,13 +192,15 @@ def _ruby_key(node):
     return None
 
 
-def _restore_printed(volume, printed, markers):
-    """Fill isolated gaps in a printed series only after a unique exact ruby match."""
+def _printed_gaps(volume, printed, markers):
+    """Locate isolated gaps with a unique exact ruby match, without changing the XML."""
     from bookalign.chapters import _parse_cjk_numeral
 
     def number(label):
         token = label[1:]
-        return int(token) if token.isdecimal() else _parse_cjk_numeral(token)
+        if len(token) <= 12:
+            return int(token) if token.isdecimal() else _parse_cjk_numeral(token)
+        return None
 
     definitions = {pos: label for label, positions in printed.items() if len(positions) == 1
                    for pos in positions}
@@ -211,20 +230,31 @@ def _restore_printed(volume, printed, markers):
         ruby, pos = matches[0]
         if any(tag(n) in ("a", "ruby", "rt", "sup") or n in markers for n in ruby.iterancestors()):
             continue
+        yield ruby, labels[1], {"note": list(mid), "after_ruby_in": list(pos),
+                                "between": [list(left), list(right)]}
+
+
+def _restore_printed(volume, printed, markers):
+    for ruby, label, gap in _printed_gaps(volume, printed, markers):
         # Only the in-memory tree changes. Leave following punctuation after the callout.
         ref = etree.Element("sup")
-        ref.text, ref.tail, ruby.tail = labels[1], ruby.tail, None
+        ref.text, ref.tail, ruby.tail = label, ruby.tail, None
         ruby.addnext(ref)
-        markers[ref] = (mid, labels[1], None)
-        volume.restored_references.append({"note": list(mid), "after_ruby_in": list(pos),
-                                           "between": [list(left), list(right)]})
+        markers[ref] = (tuple(gap["note"]), label, None)
+        volume.restored_references.append(gap)
     # The reading order determines the displayed note numbers on every page.
     return {n: markers[n] for blocks in volume.blocks.values() for node in blocks.values()
             for n in node.iterdescendants() if n in markers}
 
 
-def _link_notes(volume: Volume, inventory, restore_printed_notes=False):
-    """Resolve explicit targets first. Require an exact bijection for printed star notes."""
+def _note_index(volume: Volume, inventory, problems=None):
+    """Share target resolution. Publishing is strict, preflight collects every problem."""
+    def problem(code, pos, message):
+        if problems is None:
+            raise ValueError(f"{message} at {pos}")
+        problems.append({"code": code, "at": list(pos)})
+
+
     id_map, owners, printed = {}, {}, defaultdict(list)
     continuation = defaultdict(list)
     for record in inventory.paragraph_segments:
@@ -236,14 +266,16 @@ def _link_notes(volume: Volume, inventory, restore_printed_notes=False):
             if owner is None or not owner.get("id"):
                 owner = node
             if not owner.get("id"):
-                raise ValueError(f"Unanchored note at {pos}")
+                problem("note_no_id", pos, "Unanchored note")
+                volume.note_blocks.add(pos)
+                continue
             primary = owners.setdefault(owner, pos)
             if primary != pos:
                 continuation[primary].append(pos)
             for identifier in {node.get("id"), owner.get("id")} - {None, ""}:
                 key = volume.documents[pos[0]][0], identifier
                 if id_map.setdefault(key, primary) != primary:
-                    raise ValueError(f"Duplicate note ID at {pos}")
+                    problem("note_duplicate_id", pos, "Duplicate note ID")
             volume.note_blocks.add(pos)
         elif match := _MARK.match((node.text or "").strip()):
             printed[match[1]].append(pos)
@@ -255,21 +287,35 @@ def _link_notes(volume: Volume, inventory, restore_printed_notes=False):
             if (spine, index) in volume.note_blocks:
                 continue
             for n in node.iterdescendants():
-                if tag(n) == "a" and n.get("href"):
-                    key = resolve(path, n.get("href"))
+                if not isinstance(n.tag, str):
+                    continue  # Comments and processing instructions have no attributes.
+                if tag(n) == "a":
+                    callout = (n.get("role") == "doc-noteref" or "noteref" in n.get(f"{{{EPUB}}}type", "")
+                               or "duokan-footnote" in n.get("class", "").split())
+                    try:
+                        key = resolve(path, n.get("href")) if n.get("href") else None
+                    except ValueError:
+                        if problems is None:
+                            raise
+                        key = None  # Never follow external links.
                     if key in id_map:
                         markers[n] = (id_map[key], "", (path, n.get("id") or node.get("id")))
-                    elif (n.get("role") == "doc-noteref" or "noteref" in n.get(f"{{{EPUB}}}type", "")
-                          or "duokan-footnote" in n.get("class", "").split()):
-                        raise ValueError(f"Unresolved note link at {(spine, index)}")
+                    elif callout:
+                        problem("note_broken_link", (spine, index), "Unresolved note link")
                 elif ((tag(n) == "sup" or "super" in n.get("class", "").split())
                       and not any(tag(a) == "a" for a in (*n.iterancestors(), *n.iterdescendants()))):
                     label = plain(n)
                     if _MARK.fullmatch(label):
                         if len(printed[label]) != 1:
-                            raise ValueError(f"Missing or ambiguous printed note at {(spine, index)}")
+                            problem("printed_ambiguous", (spine, index), "Missing or ambiguous printed note")
+                            continue
                         markers[n] = (printed[label][0], label, None)
 
+    return set(id_map.values()), printed, continuation, markers
+
+
+def _link_notes(volume: Volume, inventory, restore_printed_notes=False):
+    explicit, printed, continuation, markers = _note_index(volume, inventory)
     if restore_printed_notes and printed:
         markers = _restore_printed(volume, printed, markers)
     for marker, (pos, prefix, ref) in markers.items():
@@ -292,9 +338,53 @@ def _link_notes(volume: Volume, inventory, restore_printed_notes=False):
                     (ref and ref[1] and resolve(volume.documents[pos[0]][0], a.get("href")) == ref)
                 ):
                     note.backlinks.add(a)
-    if missing := set(id_map.values()) - volume.notes.keys():
+    if missing := explicit - volume.notes.keys():
         raise ValueError(f"Unreferenced note at {min(missing)}")
     if any(n.prefix for n in volume.notes.values()):
         unmatched = {pos for positions in printed.values() for pos in positions} - volume.notes.keys()
         if unmatched:
             raise ValueError(f"Unmatched printed note at {min(unmatched)}")
+
+
+@dataclass
+class NoteScan:
+    """Only coordinates and counts leave the local XML scan."""
+    counts: dict | None
+    printed: set[Position]
+    problems: list[dict]
+
+
+def extract_with_notes(path: Path, *, language: str, granularity="paragraph", include_sentences=False):
+    """Extract once and inspect original note markup before any alignment exists."""
+    book = read_epub(path)
+    inventory = extract_book(book, language=language, granularity=granularity, include_sentences=include_sentences)
+    inventory.source_path = str(path)
+    problems = []
+    try:
+        volume = _original_volume(book, inventory, "input", {}, warnings=problems)
+    except (ValueError, etree.LxmlError):
+        # Partial indexing could turn a single unreadable file into hundreds of false orphans.
+        if not problems or problems[-1]["code"] != "note_scan_incomplete":
+            problems.append({"code": "note_scan_incomplete"})
+        return inventory, NoteScan(None, set(), problems)
+    explicit, printed, _, markers = _note_index(volume, inventory, problems)
+    linked = Counter(pos for pos, _, _ in markers.values())
+    printed_refs = sum(bool(label) for _, label, _ in markers.values())
+    for pos in sorted(explicit - linked.keys()):
+        problems.append({"code": "note_orphan", "at": list(pos)})
+    # An isolated star at the beginning of a line may be ordinary prose.
+    positions = set()
+    if printed_refs or sum(bool(group) for group in printed.values()) >= 3:
+        positions = {pos for group in printed.values() for pos in group}
+    if positions:
+        gaps = {tuple(gap["note"]): gap for _, _, gap in _printed_gaps(volume, printed, markers)}
+        for pos in sorted(positions):
+            if pos in gaps:
+                problems.append({"code": "printed_gap", "at": list(pos), **gaps[pos]})
+            elif not linked[pos]:
+                problems.append({"code": "printed_orphan", "at": list(pos)})
+            elif linked[pos] > 1:
+                problems.append({"code": "printed_repeated", "at": list(pos)})
+    counts = {"explicit": len(explicit), "explicit_links": len(markers) - printed_refs,
+              "printed": len(positions), "printed_links": printed_refs}
+    return inventory, NoteScan(counts, positions, problems)

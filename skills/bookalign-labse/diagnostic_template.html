@@ -1,0 +1,185 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'">
+<title>书籍结构诊断 · BookAlign</title>
+<style>
+:root{--ink:#193635;--muted:#586f6c;--line:#d7e1db;--accent:#09665f;--wash:#e6f3ed;--body:#f5f6f2;--serif:"Noto Serif CJK SC","Songti SC",SimSun,serif}
+*{box-sizing:border-box}
+body{margin:0;background:var(--body);color:var(--ink);font:14px/1.65 system-ui,"Microsoft YaHei",sans-serif;overflow-wrap:anywhere}
+main,header>div{width:min(1140px,92%);margin:auto}
+header{border-bottom:1px solid var(--line);background:white}
+header>div,hgroup,.eyebrow,.filters,.row{display:flex;align-items:center;gap:14px;flex-wrap:wrap}
+header>div{min-height:62px;font-weight:650}
+svg{width:29px;color:var(--accent);margin-right:-6px}
+.brand{font-size:19px;letter-spacing:-.7px}
+header small{margin-left:auto}
+a{color:var(--accent);font-weight:600;text-decoration:none}
+a:hover{text-decoration:underline}
+hgroup{margin:32px 0 21px;justify-content:space-between}
+h1,h2,p{margin:0}
+h1{font:700 clamp(25px,3vw,34px)/1.45 var(--serif);letter-spacing:.03em}
+h2{font-size:21px;letter-spacing:.015em}
+p{color:#445c59}
+small{display:block;color:var(--muted);font-size:13px;font-weight:400}
+code{font:500 13px/1.6 ui-monospace,Consolas,monospace;color:var(--muted)}
+.metrics,.workspace,.grid{display:grid;gap:14px}
+.metrics{grid-template-columns:repeat(4,1fr);background:white;border:1px solid var(--line);border-radius:14px;padding:20px 0;gap:0}
+.metrics>div{padding:0 24px}
+.metrics>div+div{border-left:1px solid var(--line)}
+.metrics strong{font:600 29px/1.2 system-ui;font-variant-numeric:tabular-nums;margin-right:9px}
+.metrics small{margin-top:5px}
+.workspace{grid-template-columns:minmax(285px,32%) 1fr;align-items:start;margin:25px 0;gap:20px}
+nav,.panel,.sheet{border:1px solid var(--line);background:white;border-radius:14px;min-width:0}
+nav{overflow:hidden}
+nav h2{font-size:16px;margin:18px 18px 10px}
+.filters{gap:3px;padding:0 12px 14px}
+button{font:inherit;font-size:12px;padding:4px 8px;border:0;border-radius:6px;background:transparent;cursor:pointer;color:var(--muted)}
+button:hover,.item:hover{background:#f2f7f4;text-decoration:none}
+button[aria-pressed=true]{color:white;background:var(--accent)}
+.queue,.more{max-height:520px;overflow:auto;scrollbar-width:thin}
+.high{--tone:#ab3d2c;--tint:#fbeae5}
+.review{--tone:#88530e;--tint:#fbefd8}
+.info{--tone:#086658;--tint:#e1f2ed}
+.item{display:block;color:var(--ink);border-top:1px solid #e7ece8;padding:15px 14px 15px 18px}
+.item span{display:inline-block;font-size:11px;background:var(--tint);color:var(--tone);border-radius:5px;padding:1px 6px;margin-right:3px}
+.item small{margin-top:4px;font-size:12px}
+.item[aria-current=true]{background:#eff7f3;box-shadow:inset 4px 0 var(--accent)}
+article{padding:26px 28px;outline:none}
+.eyebrow{font-size:13px;font-weight:650;color:var(--tone);margin-bottom:10px;gap:12px}
+.eyebrow span{margin-right:auto}
+article>p{margin-top:6px;font-size:15px}
+.grid{grid-template-columns:repeat(2,minmax(0,1fr));margin-top:18px}
+.preview{border:1px solid #e2e6df;background:#fbfbf8;padding:14px 16px;border-radius:9px}
+.preview:only-child{grid-column:1/-1}
+mark{border-radius:3px;padding:1px 3px 2px;background:#f8dfa0;color:#623c06}
+rt{font-size:.68em;font-family:system-ui,sans-serif}
+.preview b,.preview code{font-size:12px}
+.preview b{margin-right:6px;color:var(--accent)}
+.preview p{margin-top:6px;font:16px/1.8 var(--serif);color:#233935}
+.tip,.advice{margin-top:18px;padding:13px 16px;background:var(--wash);border-radius:9px;color:#204e45}
+.tip b{color:var(--accent);margin-right:12px;white-space:nowrap}
+.advice{background:var(--body);color:var(--muted)}
+details{margin-top:10px}
+summary{cursor:pointer;color:var(--accent)}
+.sheet{padding:22px 26px;margin:20px 0}
+.row{justify-content:space-between}
+.row h2{font-size:18px}
+.notes{color:var(--muted);line-height:2}
+.notes b{color:var(--ink);margin-right:10px}
+table{width:100%;border-collapse:collapse;table-layout:fixed;margin-top:16px}
+td,th{text-align:left;font-variant-numeric:tabular-nums;padding:12px;border-bottom:1px solid #e9eeea}
+th{background:#f3f6f1;font-weight:500;color:var(--muted)}
+th:first-child{width:62px}
+th:last-child{width:112px}
+tr:target{background:var(--wash);box-shadow:inset 4px 0 var(--accent)}
+[id]{scroll-margin-top:18px}
+footer{color:var(--muted);font-size:13px;padding:0 0 32px}
+[hidden]{display:none!important}
+@media(max-width:860px){
+.workspace{grid-template-columns:1fr;gap:12px}
+.queue{max-height:210px}
+.metrics{grid-template-columns:repeat(2,1fr);row-gap:14px}
+.metrics>div:nth-child(3){border:none}
+.metrics>div{padding:0 16px}
+article,.sheet{padding:18px}
+}
+@media(max-width:560px){
+body{font-size:13px}
+header>div{gap:10px;min-height:52px}
+.brand{font-size:17px}
+hgroup{margin:19px 0 12px;gap:4px}
+hgroup>a{font-size:12px}
+.metrics strong{font-size:22px}
+.metrics small,header small{font-size:11px}
+.workspace{margin:16px 0}
+.grid{grid-template-columns:1fr;gap:8px}
+nav h2{margin:12px 15px 6px}
+.item{padding:10px 14px}
+.filters{padding-bottom:10px}
+h2{font-size:18px}
+article>p,.preview p{font-size:14px}
+td,th{padding:8px 4px;font-size:12px}
+td code,td small{font-size:11px}
+th:first-child{width:32px}
+th:last-child{width:52px}
+}
+@media print{
+nav,.filters,header small,hgroup>a,.row>a{display:none}
+.workspace{display:block}
+article[hidden]{display:block!important}
+article,tr{break-inside:avoid}
+.more{max-height:none}
+}
+</style>
+</head>
+<body>
+<header><div>
+<svg viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linejoin="round" aria-hidden="true"><path d="M16 9Q11 4 2 6v20q9-2 14 2 5-4 14-2V6Q21 4 16 9V28"/><path d="M6 12l6 1m-6 4 6 1m8-5 6-1m-6 6 6-1"/></svg>
+<span class="brand">BookAlign</span><small>选章检查　/　离线报告</small>
+</div></header>
+<main>
+<hgroup><div><h1>书籍结构诊断</h1><p>$pair</p></div><a href="#plan">查看选章计划 ↓</a></hgroup>
+<section class="metrics" aria-label="计划概览">
+<div><strong>$jobs</strong>计划任务<small>双侧 $paired　·　单侧保留 $single</small></div>
+<div><strong>$missing</strong>未选正文段<small>原文 $left　·　译文 $right</small></div>
+<div><strong>$high</strong>优先检查<small>另有 $check 项待核对</small></div>
+<div><strong>$candidates</strong>DM 候选<small>实际请求 $requests 次</small></div>
+</section>
+<div class="workspace" id="review">
+<nav aria-label="核对清单"><h2>核对清单　$total</h2>
+<div class="filters">$filters</div><div class="queue">$menu</div></nav>
+<section class="panel" aria-label="诊断依据">$panels</section>
+</div>
+<section class="sheet notes"><div class="row"><h2>注释与引用</h2><small>仅统计识别出的显式注释及星号注解</small></div>$notes</section>
+<section class="sheet" id="plan"><div class="row"><h2>选章计划</h2><a href="#review">回到核对清单 ↑</a></div>
+<small>任务从 1 开始。S 指原文，T 指译文，文件号与段号从 0 开始，范围包含两端。段数只统计可对齐正文。</small>
+<table><thead><tr><th>任务</th><th>原文</th><th>译文</th><th>安排</th></tr></thead><tbody>$table</tbody></table>
+</section>
+<footer>覆盖完整表示抽取出的正文有去向，配对仍需核对。报告含书中片段，请在本地保管。</footer>
+</main>
+<script>
+const items = Array.from(document.querySelectorAll('.item'));
+const articles = Array.from(document.querySelectorAll('article'));
+const filters = Array.from(document.querySelectorAll('[data-filter]'));
+function select(item, focus){
+  if (!item) return;
+  items.forEach(link => link.setAttribute('aria-current',String(link === item)));
+  articles.forEach(panel => { panel.hidden = '#' + panel.id !== item.hash; });
+  if (focus) {
+    const panel = document.getElementById(item.hash.slice(1));
+    panel.focus({preventScroll:true});
+    const bounds = panel.getBoundingClientRect();
+    if (bounds.top < 0 || bounds.top > innerHeight / 2) panel.scrollIntoView({block:'start'});
+    const queue = item.parentElement;
+    const offset = item.getBoundingClientRect().top - queue.getBoundingClientRect().top;
+    if (offset < 0 || offset + item.offsetHeight > queue.clientHeight) queue.scrollTop += offset;
+  }
+}
+function filter(value){
+  filters.forEach(button => button.setAttribute('aria-pressed',String(button.dataset.filter === value)));
+  items.forEach(item => { item.hidden = value !== 'all' && item.dataset.level !== value; });
+}
+function route(){
+  const chosen = items.find(item => item.hash === location.hash);
+  if (chosen && chosen.hidden) filter('all');
+  if (chosen) select(chosen, true);
+}
+filters.forEach(button => button.addEventListener('click', () => {
+  filter(button.dataset.filter);
+  const first = items.find(item => !item.hidden);
+  select(first, false);
+  try { history.replaceState(null, '', first.hash); } catch {}
+}));
+document.addEventListener('click', event => {
+  const link = event.target.closest('a');
+  if (link && link.hash === location.hash) route();
+});
+select(items[0], false);
+addEventListener('hashchange', route);
+route();
+</script>
+</body>
+</html>

@@ -5,8 +5,18 @@ Run commands from a work directory. Replace `SKILL` with the absolute path to th
 ## Plan chapter slices
 
 ```sh
-python SKILL/plan.py original.epub translation.epub --source-lang ja --target-lang zh --output slices.json --extract-dir extracts
+python SKILL/plan.py original.epub translation.epub --source-lang ja --target-lang zh --output slices.json --diagnostics structure.json --html structure.html --extract-dir extracts
 ```
+
+Read `structure.json` before loading an aligner. Review high-priority findings first. Check note ownership, numbered chapter starts and neighboring files before accepting a split. Locations are [spine], [spine, paragraph] or [spine, first, last], zero-based and inclusive. Job numbers start at 1. The HTML contains private excerpts. Only request full extracts when useful.
+
+```sh
+python SKILL/plan.py original.epub translation.epub --source-lang ja --target-lang zh --check-plan edited.json --diagnostics recheck.json --html recheck.html
+```
+
+Rechecking reads the current jobs and ignores stale flags. Use new report filenames. A complete inventory can still pair notes with a chapter. Treat gaps in numbering and length outliers as evidence for investigation. Check `notes` for incomplete scans and inspect `printed_gap` before considering restoration in a reading edition.
+
+Only unresolved candidate seams with weak lexical support and isolated length outliers qualify for optional DM review. Inspect `decision.samples`, `planned_questions` and `planned_requests` offline. Each question can send up to four excerpts of up to 96 characters each. Apply the [remote review limits](#optional-decision-review) before any live call. A response never edits the plan.
 
 The summary counts jobs, flagged pairs and unmatched chapters. Inspect the corresponding rows in `slices.json`. Check `possible_paratext` and `uneven_paragraph_counts` near volume changes, a translator's introduction or an appendix. `heuristic_score` ranks matches. It cannot verify their meaning. See [drift checks](workflow.md) for small targeted samples.
 

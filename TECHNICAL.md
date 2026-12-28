@@ -8,6 +8,7 @@
 | --- | --- | --- |
 | 读取两本书 | [api.py](bookalign/api.py) | 两份 `BookExtraction`，含文字及原书位置 |
 | 选章与切片 | [plan.py](bookalign/plan.py)、[slices.py](bookalign/slices.py) | 带版本指纹的 `slices.json` |
+| 对齐前诊断 | [diagnostics.py](bookalign/diagnostics.py)、[diagnostic_review.py](bookalign/diagnostic_review.py) | 无正文 JSON、可选本地 HTML |
 | 分章对齐 | [pipeline.py](bookalign/pipeline.py)、[align/](bookalign/align/) | `alignment.json`，含配对顺序及单边内容 |
 | 本地筛查与可选 DM | [review.py](bookalign/review.py) | 不含书籍片段的窗口报告，可选含片段的 HTML |
 | 人工校对 | [corrections.py](bookalign/corrections.py) | 独立补丁和带锁定记录的新 JSON |
@@ -30,6 +31,10 @@ CLI 可以自动选章、使用计划或重建已有对齐。Skill 构建脚本�
 `chapter_id` 在一份抽取内唯一。它可以用来找记录，无法证明两版章节语义相同。前言、译者序、合章和拆章容易导致整体偏移。检查 `unmatched`、`possible_paratext`、`uneven_paragraph_counts`、`review_continuation` 和第一处正文开头。确认分章后编辑 `jobs`。
 
 结构化选章会读取文档标题和开头独立章题。两书都出现且各自唯一、前后连续、顺序一致的章号可限制错配。段落计划遇到一侧多出一份无章号的文档时，尝试用长度路径找切点，要求接缝两侧各有一个邻近的双向词汇匹配。切片仍用原始文档、段号和独立 `job_id`，详见[跨文件章节](docs/reading-edition.md#跨文件章节)。
+
+[结构诊断](docs/structure-diagnostics.md)复用选章时的接缝证据、切片校验和阅读版的注释索引。复查时以当前任务为准，重新找候选切点。按段落坐标汇总句级任务。严格排版遇到注释问题会报错，诊断则按文件列出问题。星号补注的候选定位与实际插入共用一段逻辑，诊断只定位。
+
+篇幅检查用两边各至少 6 段、各至少 200 字的可比任务计算译原字数比。至少有 3 组时取中位数，偏离达到 1.7 倍或反向达到 1.7 倍才标记。若两边各有至少 3 份含正文的文件且数量相差至少 3 倍，或至少 4 组任务篇幅或段数异常且占双侧任务一半以上，先核对整本切分，暂停局部 DM。以上是筛查启发式，未在独立书目上校准。
 
 带明确脚注或尾注语义的容器内，子段落随注释保留。引用注号的正文仍可参与对齐。已有对齐稿保留原坐标。重新抽取后应复核旧切片与选段数量。
 

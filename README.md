@@ -4,7 +4,7 @@
 
 **普通电脑就能做段落对照。** 安装基础依赖后，抽取、对齐、校对和重建都可离线运行，无需 GPU、模型权重或 API 密钥。项目主要面向日中、英中小说。句级对齐保留 Bertalign 和 LaBSE 路线。
 
-[双队列校对](docs/proofreading.md) · [整理成书](docs/reading-edition.md) · [小窗口复核](docs/decision-review.md) · [Agent Skill](skills/bookalign-labse/SKILL.md) · [评测与数据](benchmarks/README.md) · [技术说明](TECHNICAL.md) · [演进路线](docs/roadmap.md)
+[结构诊断](docs/structure-diagnostics.md) · [双队列校对](docs/proofreading.md) · [整理成书](docs/reading-edition.md) · [小窗口复核](docs/decision-review.md) · [Agent Skill](skills/bookalign-labse/SKILL.md) · [评测与数据](benchmarks/README.md) · [技术说明](TECHNICAL.md) · [演进路线](docs/roadmap.md)
 
 ## 先试一把
 
@@ -43,10 +43,12 @@ uv run --locked bookalign books/source.epub books/target.epub out/draft.epub --s
 如果两版前言不同、合并了章节，或出现整章错位，先生成可编辑的计划。结构清晰且初稿正常时可以直接进入校对。
 
 ```sh
-uv run --locked python -m bookalign.plan books/source.epub books/target.epub --source-lang ja --target-lang zh --output out/slices.json --extract-dir out/extracts
+uv run --locked python -m bookalign.plan books/source.epub books/target.epub --source-lang ja --target-lang zh --output out/slices.json --diagnostics out/structure.json --html out/structure.html
 ```
 
-先看 `unmatched` 和带 `flags` 的任务。`review_continuation` 表示一章可能跨两个文件，先核对前一份的末段、后一份的首段和下一章标题。根据两侧正文核对 `jobs`。同一章可以分成多个连续区间，`start_para` 和 `end_para` 从 0 开始，两端都包含。译者序等单边内容可单列为一个任务，例如 `{"job_id":"preface","granularity":"paragraph","target":{"chapter_id":"实际章节ID"},"retain_reason":"译者序"}`。确认所有未匹配章节都应原样保留时，可在**生成新计划**时加 `--keep-unmatched`。
+打开 `out/structure.html`，优先核对章号冲突、漏选和注解误配。页面含本地片段，`structure.json` 只记录位置、计数和判断依据。默认不联网。编辑计划后，用 `--check-plan out/edited-slices.json` 替换 `--output out/slices.json` 并换两个报告文件名即可重查。需要完整正文时可另加 `--extract-dir out/extracts`。详见[结构诊断与离线 DM 示例](docs/structure-diagnostics.md)。
+
+计划里先看 `unmatched` 和带 `flags` 的任务。`review_continuation` 表示一章可能跨两个文件，先核对前一份的末段、后一份的首段和下一章标题。根据两侧正文核对 `jobs`。同一章可以分成多个连续区间，`start_para` 和 `end_para` 从 0 开始，两端都包含。译者序等单边内容可单列为一个任务，例如 `{"job_id":"preface","granularity":"paragraph","target":{"chapter_id":"实际章节ID"},"retain_reason":"译者序"}`。确认所有未匹配章节都应原样保留时，可在**生成新计划**时加 `--keep-unmatched`。
 
 ```sh
 uv run --locked bookalign books/source.epub books/target.epub out/planned.epub --source-lang ja --target-lang zh --slice-plan-json out/slices.json --aligner length-rules --alignment-json-output out/planned.json --report-json out/planned-checks.json
