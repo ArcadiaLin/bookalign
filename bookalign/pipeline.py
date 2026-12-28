@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
-import math
+from dataclasses import replace
+import json
 from pathlib import Path
-import re
 
 from ebooklib import epub
 
@@ -17,490 +16,16 @@ from bookalign.epub.builder import (
     build_bilingual_epub,
     build_bilingual_epub_on_source_layout,
 )
-from bookalign.epub.extractor import extract_segments
-from bookalign.epub.reader import get_spine_documents, read_epub
-from bookalign.epub.sentence_splitter import SentenceSplitter
+from bookalign.epub.audit import audit_epub
+from bookalign.epub.reader import read_epub
 from bookalign.models.types import AlignmentResult, Segment
+from bookalign.slices import align_from_slice_plan, inspect_alignment
 
-
-@dataclass
-class ExtractedChapter:
-    """Sentence-level extracted chapter content."""
-
-    spine_idx: int
-    doc: epub.EpubHtml
-    segments: list[Segment]
-    alignment_segments: list[Segment]
-    retained_segments: list[Segment]
-
-    @property
-    def sentence_count(self) -> int:
-        return len(self.alignment_segments)
-
-
-@dataclass
-class ChapterMatch:
-    """A matched source/target chapter pair used for sentence alignment."""
-
-    source_chapter: ExtractedChapter
-    target_chapter: ExtractedChapter
-    score: float
-
-
-_PARATEXT_TITLE_RE = re.compile(
-    r'(?:'
-    r'cover|title|toc|contents|copyright|license|colophon|preface|foreword|'
-    r'acknowledg|appendix|index|about|notes?|postscript|afterword|section0+|'
-    r'封面|版权|版權|目录|目次|书籍信息|書籍情報|说明|說明|前言|后记|後記|译后记|譯後記|'
-    r'附录|附錄|附记|附記|注\s*解|註\s*解|解説|解說|年\s*谱|年\s*譜|'
-    r'参考文献|參考文獻|人と文学|について|表紙|奥付|あとがき'
-    r')',
-    re.IGNORECASE,
+from bookalign.chapters import (
+    ChapterMatch, ExtractedChapter, _chapter_label, _extract_chapters,
+    _is_structured_paratext, _structural_paratext_indexes,
+    extract_sentence_chapters, match_extracted_chapters,
 )
-_CHAPTER_MARKER_RE = re.compile(r'第?\s*([0-9]+|[一二三四五六七八九十百千〇零两兩]+)\s*[章节回部篇卷]?')
-_CHAPTER_HEADING_RE = re.compile(
-    r'^(?:'
-    r'(?:chapter|book|part)\s+[0-9ivxlcdm]+'
-    r'|第\s*[一二三四五六七八九十百千〇零两兩0-9]+\s*[章节回部篇卷]'
-    r')$',
-    re.IGNORECASE,
-)
-_HEADING_PUNCT_RE = re.compile(r'[。．！？!?…]|\.{3,}')
-_CJK_NUMERALS = {
-    '零': 0,
-    '〇': 0,
-    '一': 1,
-    '二': 2,
-    '两': 2,
-    '兩': 2,
-    '三': 3,
-    '四': 4,
-    '五': 5,
-    '六': 6,
-    '七': 7,
-    '八': 8,
-    '九': 9,
-}
-_CJK_UNITS = {
-    '十': 10,
-    '百': 100,
-    '千': 1000,
-}
-
-
-def extract_sentence_chapters(
-    book: epub.EpubBook,
-    *,
-    language: str,
-    extract_mode: str = 'filtered_preserve',
-) -> list[ExtractedChapter]:
-    """Extract sentence segments from each readable spine document."""
-
-    return _extract_chapters(book, extract_mode=extract_mode, splitter=SentenceSplitter(language=language))
-
-
-def _extract_chapters(book: epub.EpubBook, *, extract_mode: str, splitter: SentenceSplitter | None):
-    chapters: list[ExtractedChapter] = []
-    for spine_idx, doc in get_spine_documents(book):
-        segments = extract_segments(
-            book,
-            doc,
-            chapter_idx=spine_idx,
-            splitter=splitter,
-            extract_mode=extract_mode,
-        )
-        if segments:
-            alignment_segments = [segment for segment in segments if segment.alignment_role == 'align']
-            retained_segments = [segment for segment in segments if segment.alignment_role != 'align']
-            chapters.append(
-                ExtractedChapter(
-                    spine_idx=spine_idx,
-                    doc=doc,
-                    segments=segments,
-                    alignment_segments=alignment_segments,
-                    retained_segments=retained_segments,
-                )
-            )
-    return chapters
-
-
-def match_extracted_chapters(
-    source_chapters: list[ExtractedChapter],
-    target_chapters: list[ExtractedChapter],
-    *,
-    chapter_match_mode: str = 'structured',
-) -> list[ChapterMatch]:
-    """Match chapter sequences while allowing front/back matter skips."""
-
-    if chapter_match_mode not in {'structured', 'raw'}:
-        raise ValueError(f'Unsupported chapter_match_mode: {chapter_match_mode}')
-
-    src_len = len(source_chapters)
-    tgt_len = len(target_chapters)
-    scores = [[math.inf] * (tgt_len + 1) for _ in range(src_len + 1)]
-    back: list[list[tuple[str, int, int] | None]] = [
-        [None] * (tgt_len + 1) for _ in range(src_len + 1)
-    ]
-    scores[0][0] = 0.0
-    source_structural_paratext = _structural_paratext_indexes(source_chapters)
-    target_structural_paratext = _structural_paratext_indexes(target_chapters)
-
-    for i in range(src_len + 1):
-        for j in range(tgt_len + 1):
-            current = scores[i][j]
-            if math.isinf(current):
-                continue
-
-            if i < src_len:
-                skip_source = current + _chapter_skip_penalty(
-                    source_chapters[i],
-                    chapter_idx=i,
-                    structural_paratext_indexes=source_structural_paratext,
-                    chapter_match_mode=chapter_match_mode,
-                )
-                if skip_source < scores[i + 1][j]:
-                    scores[i + 1][j] = skip_source
-                    back[i + 1][j] = ('skip_source', i, j)
-
-            if j < tgt_len:
-                skip_target = current + _chapter_skip_penalty(
-                    target_chapters[j],
-                    chapter_idx=j,
-                    structural_paratext_indexes=target_structural_paratext,
-                    chapter_match_mode=chapter_match_mode,
-                )
-                if skip_target < scores[i][j + 1]:
-                    scores[i][j + 1] = skip_target
-                    back[i][j + 1] = ('skip_target', i, j)
-
-            if i < src_len and j < tgt_len:
-                pair_cost = current + _chapter_pair_cost(
-                    source_chapters[i],
-                    target_chapters[j],
-                    src_idx=i,
-                    tgt_idx=j,
-                    src_total=src_len,
-                    tgt_total=tgt_len,
-                    chapter_match_mode=chapter_match_mode,
-                    source_structural_paratext=source_structural_paratext,
-                    target_structural_paratext=target_structural_paratext,
-                )
-                if pair_cost < scores[i + 1][j + 1]:
-                    scores[i + 1][j + 1] = pair_cost
-                    back[i + 1][j + 1] = ('match', i, j)
-
-    source_index_by_spine = {chapter.spine_idx: idx for idx, chapter in enumerate(source_chapters)}
-    target_index_by_spine = {chapter.spine_idx: idx for idx, chapter in enumerate(target_chapters)}
-    matches: list[ChapterMatch] = []
-    i = src_len
-    j = tgt_len
-    while i > 0 or j > 0:
-        move = back[i][j]
-        if move is None:
-            break
-
-        op, prev_i, prev_j = move
-        if op == 'match':
-            source_chapter = source_chapters[prev_i]
-            target_chapter = target_chapters[prev_j]
-            matches.append(
-                ChapterMatch(
-                    source_chapter=source_chapter,
-                    target_chapter=target_chapter,
-                    score=_chapter_pair_score(
-                        source_chapter,
-                        target_chapter,
-                        src_idx=prev_i,
-                        tgt_idx=prev_j,
-                        src_total=src_len,
-                        tgt_total=tgt_len,
-                        chapter_match_mode=chapter_match_mode,
-                        source_structural_paratext=source_structural_paratext,
-                        target_structural_paratext=target_structural_paratext,
-                    ),
-                )
-            )
-
-        i = prev_i
-        j = prev_j
-
-    matches.reverse()
-    substantive = [
-        match
-        for match in matches
-        if _should_keep_chapter_match(
-            match.source_chapter,
-            match.target_chapter,
-            source_idx=source_index_by_spine[match.source_chapter.spine_idx],
-            target_idx=target_index_by_spine[match.target_chapter.spine_idx],
-            chapter_match_mode=chapter_match_mode,
-            source_structural_paratext=source_structural_paratext,
-            target_structural_paratext=target_structural_paratext,
-        )
-    ]
-    return substantive or matches
-
-
-def _chapter_pair_score(
-    source_chapter: ExtractedChapter,
-    target_chapter: ExtractedChapter,
-    *,
-    src_idx: int,
-    tgt_idx: int,
-    src_total: int,
-    tgt_total: int,
-    chapter_match_mode: str,
-    source_structural_paratext: set[int],
-    target_structural_paratext: set[int],
-) -> float:
-    return max(
-        0.0,
-        3.0
-        - _chapter_pair_cost(
-            source_chapter,
-            target_chapter,
-            src_idx=src_idx,
-            tgt_idx=tgt_idx,
-            src_total=src_total,
-            tgt_total=tgt_total,
-            chapter_match_mode=chapter_match_mode,
-            source_structural_paratext=source_structural_paratext,
-            target_structural_paratext=target_structural_paratext,
-        ),
-    )
-
-
-def _chapter_pair_cost(
-    source_chapter: ExtractedChapter,
-    target_chapter: ExtractedChapter,
-    *,
-    src_idx: int,
-    tgt_idx: int,
-    src_total: int,
-    tgt_total: int,
-    chapter_match_mode: str,
-    source_structural_paratext: set[int],
-    target_structural_paratext: set[int],
-) -> float:
-    src_count = max(source_chapter.sentence_count, 1)
-    tgt_count = max(target_chapter.sentence_count, 1)
-    count_cost = abs(math.log((src_count + 5) / (tgt_count + 5)))
-
-    paratext_cost = 0.0
-    if chapter_match_mode == 'structured':
-        src_paratext = _is_structured_paratext(
-            source_chapter,
-            chapter_idx=src_idx,
-            structural_paratext_indexes=source_structural_paratext,
-        )
-        tgt_paratext = _is_structured_paratext(
-            target_chapter,
-            chapter_idx=tgt_idx,
-            structural_paratext_indexes=target_structural_paratext,
-        )
-        if src_paratext != tgt_paratext:
-            paratext_cost += 1.2
-        elif src_paratext and tgt_paratext:
-            paratext_cost += 0.4
-
-    src_marker = _chapter_marker(source_chapter)
-    tgt_marker = _chapter_marker(target_chapter)
-    marker_cost = 0.0
-    if src_marker is not None and tgt_marker is not None:
-        marker_cost += -0.8 if src_marker == tgt_marker else 2.0
-    elif src_marker is not None or tgt_marker is not None:
-        marker_cost += 0.35
-
-    position_cost = abs((src_idx + 1) / src_total - (tgt_idx + 1) / tgt_total) * 0.75
-    return max(0.0, count_cost + paratext_cost + marker_cost + position_cost)
-
-
-def _chapter_skip_penalty(
-    chapter: ExtractedChapter,
-    *,
-    chapter_idx: int,
-    structural_paratext_indexes: set[int],
-    chapter_match_mode: str,
-) -> float:
-    count = chapter.sentence_count
-    if count >= 120:
-        base = 4.0
-    elif count >= 40:
-        base = 2.5
-    elif count >= 12:
-        base = 1.2
-    else:
-        base = 0.4
-    if chapter_match_mode == 'structured' and _is_structured_paratext(
-        chapter,
-        chapter_idx=chapter_idx,
-        structural_paratext_indexes=structural_paratext_indexes,
-    ):
-        return base * 0.25
-    return base
-
-
-def _should_keep_chapter_match(
-    source_chapter: ExtractedChapter,
-    target_chapter: ExtractedChapter,
-    *,
-    source_idx: int,
-    target_idx: int,
-    chapter_match_mode: str,
-    source_structural_paratext: set[int],
-    target_structural_paratext: set[int],
-) -> bool:
-    if chapter_match_mode != 'structured':
-        return True
-    if source_chapter.sentence_count >= 20 or target_chapter.sentence_count >= 20:
-        return not (
-            _is_structured_paratext(
-                source_chapter,
-                chapter_idx=source_idx,
-                structural_paratext_indexes=source_structural_paratext,
-            )
-            or _is_structured_paratext(
-                target_chapter,
-                chapter_idx=target_idx,
-                structural_paratext_indexes=target_structural_paratext,
-            )
-        )
-    return not (
-        _is_structured_paratext(
-            source_chapter,
-            chapter_idx=source_idx,
-            structural_paratext_indexes=source_structural_paratext,
-        )
-        or _is_structured_paratext(
-            target_chapter,
-            chapter_idx=target_idx,
-            structural_paratext_indexes=target_structural_paratext,
-        )
-    )
-
-
-def _is_structured_paratext(
-    chapter: ExtractedChapter,
-    *,
-    chapter_idx: int,
-    structural_paratext_indexes: set[int],
-) -> bool:
-    return chapter_idx in structural_paratext_indexes or _looks_like_paratext(chapter)
-
-
-def _looks_like_paratext(chapter: ExtractedChapter) -> bool:
-    label = _chapter_label(chapter).casefold()
-    if _PARATEXT_TITLE_RE.search(label):
-        return True
-    heading_preview = ' '.join(_chapter_heading_candidates(chapter)[:6]).casefold()
-    if _PARATEXT_TITLE_RE.search(heading_preview):
-        return True
-    short_preview = ' '.join(
-        segment.text.strip()
-        for segment in chapter.segments[:2]
-        if len(segment.text.strip()) <= 20 and not _HEADING_PUNCT_RE.search(segment.text.strip())
-    ).casefold()
-    if short_preview and _PARATEXT_TITLE_RE.search(short_preview):
-        return True
-    return False
-
-
-def _chapter_marker(chapter: ExtractedChapter) -> int | None:
-    title = (getattr(chapter.doc, 'title', '') or '').strip()
-    if not title:
-        return None
-    match = _CHAPTER_MARKER_RE.search(title)
-    if not match:
-        return None
-    token = match.group(1)
-    if token.isdigit():
-        return int(token)
-    return _parse_cjk_numeral(token)
-
-
-def _chapter_label(chapter: ExtractedChapter) -> str:
-    title = (getattr(chapter.doc, 'title', '') or '').strip()
-    if title:
-        return title
-    headings = _chapter_heading_candidates(chapter)
-    if headings:
-        return headings[0]
-    if hasattr(chapter.doc, 'get_name'):
-        return chapter.doc.get_name()
-    return ''
-
-
-def _chapter_heading_candidates(chapter: ExtractedChapter) -> list[str]:
-    candidates: list[str] = []
-
-    def push(text: str) -> None:
-        normalized = text.strip()
-        if normalized and normalized not in candidates:
-            candidates.append(normalized)
-
-    title = (getattr(chapter.doc, 'title', '') or '').strip()
-    if title:
-        push(title)
-
-    for segment in chapter.retained_segments[:12]:
-        if segment.paratext_kind == 'chapter_heading':
-            push(segment.text)
-
-    if not candidates:
-        for segment in chapter.segments[:4]:
-            if len(segment.text.strip()) <= 40:
-                push(segment.text)
-
-    return candidates
-
-
-def _has_chapter_like_heading(chapter: ExtractedChapter) -> bool:
-    if _looks_like_paratext(chapter):
-        return False
-    return any(
-        _CHAPTER_HEADING_RE.fullmatch(candidate.strip())
-        for candidate in _chapter_heading_candidates(chapter)[:3]
-    )
-
-
-def _structural_paratext_indexes(chapters: list[ExtractedChapter]) -> set[int]:
-    chapter_heading_indexes = [idx for idx, chapter in enumerate(chapters) if _has_chapter_like_heading(chapter)]
-    if len(chapter_heading_indexes) < 5:
-        return set()
-
-    first_heading_idx = chapter_heading_indexes[0]
-    last_heading_idx = chapter_heading_indexes[-1]
-    structural: set[int] = set()
-    for idx in range(first_heading_idx):
-        if not _has_chapter_like_heading(chapters[idx]):
-            structural.add(idx)
-    for idx in range(last_heading_idx + 1, len(chapters)):
-        if not _has_chapter_like_heading(chapters[idx]):
-            structural.add(idx)
-    return structural
-
-
-def _parse_cjk_numeral(token: str) -> int | None:
-    if not token:
-        return None
-    if all(char in _CJK_NUMERALS for char in token):
-        value = 0
-        for char in token:
-            value = value * 10 + _CJK_NUMERALS[char]
-        return value
-
-    total = 0
-    current = 0
-    for char in token:
-        if char in _CJK_NUMERALS:
-            current = _CJK_NUMERALS[char]
-            continue
-        unit = _CJK_UNITS.get(char)
-        if unit is None:
-            return None
-        total += (current or 1) * unit
-        current = 0
-    return total + current
 
 
 def align_extracted_chapters(
@@ -1016,6 +541,9 @@ def run_bilingual_epub_pipeline(
     extract_mode: str = 'filtered_preserve',
     alignment_json_input_path: str | Path | None = None,
     alignment_json_output_path: str | Path | None = None,
+    slice_plan: dict | None = None,
+    report_path: str | Path | None = None,
+    allow_partial: bool = False,
     writeback_mode: str = 'paragraph',
     layout_direction: str = 'horizontal',
     emit_translation_metadata: bool = False,
@@ -1030,11 +558,36 @@ def run_bilingual_epub_pipeline(
     if writeback_mode not in {'paragraph', 'inline'}:
         raise ValueError(f'Unsupported writeback_mode: {writeback_mode}')
 
+    if alignment_json_input_path is not None and (slice_plan is not None or alignment_json_output_path is not None):
+        raise ValueError('Use either an existing alignment or a new alignment run')
+    if slice_plan is not None and (enable_local_realign or chapter_match_mode is not None):
+        raise ValueError('Explicit slices cannot be combined with automatic chapter matching or local realignment')
+    inputs = {Path(p).resolve() for p in (source_epub_path, target_epub_path, alignment_json_input_path) if p}
+    outputs = [Path(p).resolve() for p in (output_path, alignment_json_output_path, report_path) if p]
+    if len(set(outputs)) != len(outputs) or inputs.intersection(outputs):
+        raise ValueError('All output files must be distinct and must not overwrite inputs')
     source_book = read_epub(source_epub_path)
     target_book = read_epub(target_epub_path)
 
+    def inventories(src_lang, tgt_lang, mode):
+        from bookalign.api import extract_book
+
+        return (extract_book(source_book, language=src_lang, extract_mode=mode),
+                extract_book(target_book, language=tgt_lang, extract_mode=mode))
+
+    coverage = None
     if alignment_json_input_path is not None:
         alignment = load_alignment_result(alignment_json_input_path)
+        extract_mode = alignment.extract_mode
+        left, right = inventories(alignment.source_lang, alignment.target_lang, extract_mode)
+        coverage = inspect_alignment(left, right, alignment)
+    elif slice_plan is not None:
+        left, right = inventories(source_lang, target_lang, extract_mode)
+        alignment, manifest = align_from_slice_plan(
+            source_extraction=left, target_extraction=right, slice_plan=slice_plan,
+            aligner=aligner, require_complete=not allow_partial,
+        )
+        coverage = manifest['coverage']
     else:
         alignment = align_books(
             source_book,
@@ -1046,9 +599,18 @@ def run_bilingual_epub_pipeline(
             aligner=aligner,
             enable_local_realign=enable_local_realign,
         )
-        if alignment_json_output_path is not None:
-            save_alignment_result(alignment, alignment_json_output_path)
+        if report_path is not None:
+            left, right = inventories(source_lang, target_lang, extract_mode)
+            coverage = inspect_alignment(left, right, alignment)
 
+    if coverage is not None and not coverage['complete'] and not allow_partial:
+        raise ValueError(f'Incomplete alignment: {coverage}. Use --allow-partial for a preview.')
+    if writeback_mode == 'inline' and alignment.granularity != 'sentence':
+        raise ValueError('Inline writeback requires sentence granularity')
+    if alignment_json_output_path is not None:
+        save_alignment_result(alignment, alignment_json_output_path)
+
+    Path(output_path).parent.mkdir(parents=True, exist_ok=True)
     build_bilingual_epub_from_alignment(
         alignment=alignment,
         source_book=source_book,
@@ -1061,6 +623,16 @@ def run_bilingual_epub_pipeline(
         normalize_vertical_punctuation=normalize_vertical_punctuation,
         extract_mode=extract_mode,
     )
+    if report_path is not None:
+        audit = audit_epub(output_path)
+        report = {
+            'pair_count': len(alignment.pairs), 'locked_pairs': sum(p.locked for p in alignment.pairs),
+            'score_kind': alignment.score_kind, 'granularity': alignment.granularity, 'coverage': coverage,
+            'epub': {k: v for k, v in audit.items() if k != 'issues'},
+        }
+        path = Path(report_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(report, ensure_ascii=False, indent=2), encoding='utf-8')
     return alignment
 
 
@@ -1113,14 +685,13 @@ def build_bilingual_epub_from_alignment_json(
     emit_translation_metadata: bool = False,
     normalize_vertical_punctuation: bool = True,
     extract_mode: str = 'filtered_preserve',
+    allow_partial: bool = False,
 ) -> AlignmentResult:
-    source_book = read_epub(source_epub_path)
-    target_book = read_epub(target_epub_path)
-    alignment = load_alignment_result(alignment_json_path)
-    build_bilingual_epub_from_alignment(
-        alignment=alignment,
-        source_book=source_book,
-        target_book=target_book,
+    """Validate a saved alignment against both editions before rebuilding."""
+    return run_bilingual_epub_pipeline(
+        source_epub_path=source_epub_path,
+        target_epub_path=target_epub_path,
+        alignment_json_input_path=alignment_json_path,
         output_path=output_path,
         builder_mode=builder_mode,
         writeback_mode=writeback_mode,
@@ -1128,5 +699,5 @@ def build_bilingual_epub_from_alignment_json(
         emit_translation_metadata=emit_translation_metadata,
         normalize_vertical_punctuation=normalize_vertical_punctuation,
         extract_mode=extract_mode,
+        allow_partial=allow_partial,
     )
-    return alignment

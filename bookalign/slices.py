@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from collections import Counter, defaultdict
 from dataclasses import dataclass, replace
+from hashlib import sha256
+import json
 
 from bookalign.align.aligner import align_segments
 from bookalign.models.types import AlignmentResult, BookExtraction, Segment, SegmentRecord
@@ -26,6 +28,16 @@ class _Selection:
 
 def _position(segment: Segment) -> tuple[int, int]:
     return segment.chapter_idx, segment.paragraph_idx
+
+
+def inventory_id(extraction: BookExtraction) -> str:
+    """Bind new plans to the ordered paragraph content and spine coordinates."""
+    digest = sha256(extraction.language.encode("utf-8"))
+    for record in extraction.paragraph_segments:
+        seg = record.segment
+        identity = [record.chapter_id, *_position(seg), seg.text]
+        digest.update(json.dumps(identity, ensure_ascii=False, separators=(",", ":")).encode("utf-8"))
+    return digest.hexdigest()
 
 
 def _ranges(records: list[SegmentRecord]) -> list[dict]:
@@ -133,6 +145,9 @@ def _check_units(extraction: BookExtraction, result: AlignmentResult, side: str)
         unit = expected.get(key, {}).get(index)
         if unit is None or unit.text != seg.text:
             raise ValueError(f"Unknown or changed {side} unit at {key}, sentence {index}")
+        if ((unit.cfi and seg.cfi and unit.cfi != seg.cfi)
+                or (unit.paragraph_cfi and seg.paragraph_cfi and unit.paragraph_cfi != seg.paragraph_cfi)):
+            raise ValueError(f"Changed {side} anchor at {key}, sentence {index}. Re-extract this edition.")
         if seen[key] and (None in seen[key] or index is None or index in seen[key]):
             raise ValueError(f"Duplicate {side} coverage at {key}, sentence {index}")
         if kind != "retained":
@@ -186,6 +201,10 @@ def _prepare(source: BookExtraction, target: BookExtraction, plan: dict | None,
              default_level: str = "sentence"):
     if not isinstance(plan, dict) or not plan:
         raise ValueError("slice_plan is required for production alignment")
+    for side, extraction in (("source", source), ("target", target)):
+        key = f"{side}_inventory_id"
+        if key in plan and plan[key] != inventory_id(extraction):
+            raise ValueError(f"Changed {side} inventory. Regenerate the chapter plan for this edition.")
     key = "jobs" if "jobs" in plan else "pairs"
     jobs = plan.get(key)
     if not isinstance(jobs, list) or not jobs:

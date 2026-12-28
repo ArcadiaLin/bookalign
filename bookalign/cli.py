@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
 from bookalign.align.bertalign_adapter import BertalignAdapter
@@ -52,6 +53,9 @@ def build_parser() -> argparse.ArgumentParser:
         type=Path,
         help='Save the freshly computed alignment result to JSON for later builder-only tests.',
     )
+    parser.add_argument('--slice-plan-json', type=Path, help='Use explicit jobs from the chapter plan or Skill')
+    parser.add_argument('--allow-partial', action='store_true', help='Allow a preview with missing body text')
+    parser.add_argument('--report-json', type=Path, help='Write coverage and EPUB link-check counts')
     parser.add_argument(
         '--layout-direction',
         default='horizontal',
@@ -89,6 +93,22 @@ def build_parser() -> argparse.ArgumentParser:
 def main() -> None:
     parser = build_parser()
     args = parser.parse_args()
+    slice_plan = None
+    if args.slice_plan_json:
+        if args.alignment_json_input or args.chapter_match_mode or args.enable_local_realign:
+            parser.error('Slice plans cannot be combined with an alignment input or automatic chapter options.')
+        if args.slice_plan_json.resolve() in {
+            Path(p).resolve() for p in (args.output_epub, args.alignment_json_output, args.report_json) if p
+        }:
+            parser.error('Outputs must not overwrite the slice plan.')
+        try:
+            slice_plan = json.loads(args.slice_plan_json.read_text(encoding='utf-8'))
+        except (OSError, ValueError) as exc:
+            parser.error(str(exc))
+        if not isinstance(slice_plan, dict):
+            parser.error('Expected a slice plan JSON object.')
+    if args.alignment_json_input and (args.alignment_json_output or args.enable_local_realign):
+        parser.error('An existing alignment cannot be combined with new inference options.')
     aligner = None
     if args.alignment_json_input is None and args.aligner != 'bertalign':
         if args.writeback_mode == 'inline' or args.enable_local_realign:
@@ -101,25 +121,32 @@ def main() -> None:
             src_lang=args.source_lang,
             tgt_lang=args.target_lang,
         )
-    alignment = run_bilingual_epub_pipeline(
-        source_epub_path=Path(args.source_epub),
-        target_epub_path=Path(args.target_epub),
-        output_path=Path(args.output_epub),
-        source_lang=args.source_lang,
-        target_lang=args.target_lang,
-        extract_mode='filtered_preserve',
-        builder_mode=args.builder_mode,
-        chapter_match_mode=args.chapter_match_mode,
-        alignment_json_input_path=args.alignment_json_input,
-        alignment_json_output_path=args.alignment_json_output,
-        writeback_mode=args.writeback_mode,
-        layout_direction=args.layout_direction,
-        emit_translation_metadata=args.emit_translation_metadata,
-        normalize_vertical_punctuation=not args.disable_vertical_punctuation_normalization,
-        enable_local_realign=args.enable_local_realign,
-        aligner=aligner,
-    )
-    print(f'Generated {args.output_epub} with {len(alignment.pairs)} aligned pairs.')
+    try:
+        alignment = run_bilingual_epub_pipeline(
+            source_epub_path=Path(args.source_epub),
+            target_epub_path=Path(args.target_epub),
+            output_path=Path(args.output_epub),
+            source_lang=args.source_lang,
+            target_lang=args.target_lang,
+            extract_mode='filtered_preserve',
+            builder_mode=args.builder_mode,
+            chapter_match_mode=args.chapter_match_mode,
+            alignment_json_input_path=args.alignment_json_input,
+            alignment_json_output_path=args.alignment_json_output,
+            slice_plan=slice_plan,
+            report_path=args.report_json,
+            allow_partial=args.allow_partial,
+            writeback_mode=args.writeback_mode,
+            layout_direction=args.layout_direction,
+            emit_translation_metadata=args.emit_translation_metadata,
+            normalize_vertical_punctuation=not args.disable_vertical_punctuation_normalization,
+            enable_local_realign=args.enable_local_realign,
+            aligner=aligner,
+        )
+    except (ValueError, KeyError, RuntimeError, OSError) as exc:
+        parser.error(str(exc))
+    label = 'Preview' if args.allow_partial else 'Generated'
+    print(f'{label} {args.output_epub} with {len(alignment.pairs)} alignment steps.')
 
 
 if __name__ == '__main__':

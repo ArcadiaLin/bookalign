@@ -185,6 +185,7 @@ def _build_chapter_infos(
                 chapter_idx=chapter_idx,
                 spine_idx=sentence_chapter.spine_idx,
                 title=(getattr(sentence_chapter.doc, 'title', '') or label).strip(),
+                document_title=(getattr(sentence_chapter.doc, 'title', '') or '').strip(),
                 label=label,
                 is_paratext=_is_structured_paratext(
                     sentence_chapter,

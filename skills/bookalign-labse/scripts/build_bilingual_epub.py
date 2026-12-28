@@ -98,7 +98,10 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main() -> None:
-    args = build_parser().parse_args()
+    parser = build_parser()
+    args = parser.parse_args()
+    if (args.slice_plan_json is None) == (args.alignment_json_input is None):
+        parser.error("Choose exactly one of --slice-plan-json and --alignment-json-input")
     slice_plan = None
     if args.slice_plan_json is not None:
         slice_plan = json.loads(args.slice_plan_json.read_text(encoding="utf-8"))

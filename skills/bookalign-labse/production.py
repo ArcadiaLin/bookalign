@@ -101,7 +101,13 @@ def run_bilingual_production(
     include_note_appendix: bool = True,
     include_extra_target_appendix: bool = True,
 ) -> dict[str, object]:
+    if (slice_plan is None) == (alignment_json_input_path is None):
+        raise ValueError("Choose a slice plan or an existing alignment")
     artifacts_dir = Path(artifacts_dir)
+    for book_path in (source_epub_path, target_epub_path):
+        if Path(book_path).resolve() in {(artifacts_dir / name).resolve()
+                                       for name in ("preview.epub", "bilingual.epub")}:
+            raise ValueError("Production output must not overwrite either input EPUB")
     artifacts_dir.mkdir(parents=True, exist_ok=True)
 
     source_extraction = extract_book(source_epub_path, language=source_lang)

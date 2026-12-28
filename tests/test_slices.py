@@ -153,3 +153,12 @@ def test_engine_can_require_paragraph_jobs():
     assert result.granularity == "paragraph"
     with pytest.raises(ValueError, match="requires paragraph"):
         _run([_job(granularity="sentence")], engine)
+
+
+def test_same_text_at_a_different_cfi_cannot_silently_redirect_writeback():
+    source, target = _extraction(), _extraction(spine=2)
+    result, _ = _run([_job()], _Aligner())
+    source.sentence_segments[0].segment.cfi = "new"
+    result.pairs[0].source[0].cfi = "old"
+    with pytest.raises(ValueError, match="Changed source anchor"):
+        inspect_alignment(source, target, result)

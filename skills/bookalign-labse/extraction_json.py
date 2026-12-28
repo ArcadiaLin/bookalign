@@ -50,6 +50,7 @@ def _chapter_to_dict(chapter: ChapterInfo) -> dict:
         'paragraph_count': chapter.paragraph_count,
         'alignment_sentence_count': chapter.alignment_sentence_count,
         'alignment_paragraph_count': chapter.alignment_paragraph_count,
+        'document_title': chapter.document_title,
     }
 
 
@@ -65,6 +66,7 @@ def _chapter_from_dict(payload: dict) -> ChapterInfo:
         paragraph_count=int(payload.get('paragraph_count', 0)),
         alignment_sentence_count=int(payload.get('alignment_sentence_count', 0)),
         alignment_paragraph_count=int(payload.get('alignment_paragraph_count', 0)),
+        document_title=payload.get('document_title'),
     )
 
 

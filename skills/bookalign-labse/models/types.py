@@ -114,6 +114,8 @@ class ChapterInfo:
     paragraph_count: int = 0
     alignment_sentence_count: int = 0
     alignment_paragraph_count: int = 0
+    # An inferred display title may be the first sentence or a filename.
+    document_title: str | None = None
 
 
 @dataclass
