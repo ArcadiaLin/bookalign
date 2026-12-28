@@ -258,21 +258,33 @@ def main():
     export = modes.add_parser("export", help="Write a plain-text edition of a native alignment")
     export.add_argument("input", type=Path)
     export.add_argument("--output", type=Path, required=True, help="New .tsv, .jsonl or .epub file")
+    retain = modes.add_parser("retain-unmatched", help="Keep missing body text from wholly unpaired EPUB documents")
+    retain.add_argument("input", type=Path, help="Native alignment JSON with original locations")
+    retain.add_argument("--books", nargs=2, type=Path, required=True, metavar=("ORIGINAL", "TRANSLATION"))
+    retain.add_argument("--output", type=Path, required=True, help="New alignment JSON")
     args = parser.parse_args()
+    additions = {}
     try:
-        check_outputs([args.input], [args.output])
+        check_outputs([args.input, *getattr(args, "books", [])], [args.output])
         if args.output.exists():
             raise ValueError("Choose a new output file")
         if args.action == "import":
             alignment = import_pairs(args.input, source_lang=args.source_lang, target_lang=args.target_lang,
                                      epub_layout=args.epub_layout)
             save_alignment_result(alignment, args.output, overwrite=False)
+        elif args.action == "retain-unmatched":
+            from bookalign.slices import inspect_saved_books
+
+            alignment, check = inspect_saved_books(load_alignment_result(args.input), args.books, retain_unmatched=True)
+            additions = {f"retained_new_{side}_paragraphs": check[side].get("added_paragraphs", 0)
+                         for side in ("source", "target")}
+            save_alignment_result(alignment, args.output, overwrite=False)
         else:
             alignment = load_alignment_result(args.input)
             export_pairs(alignment, args.output)
     except (OSError, ValueError, TypeError, KeyError, csv.Error, epub.EpubException, BadZipFile, etree.Error) as error:
         parser.error(str(error))
-    print(json.dumps({"pairs": len(alignment.pairs), "locked_pairs": sum(p.locked for p in alignment.pairs),
+    print(json.dumps({**additions, "pairs": len(alignment.pairs), "locked_pairs": sum(p.locked for p in alignment.pairs),
                       "source_units": sum(len(p.source) for p in alignment.pairs),
                       "target_units": sum(len(p.target) for p in alignment.pairs)}))
 

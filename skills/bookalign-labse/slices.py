@@ -124,8 +124,10 @@ class _Inventory:
         }
 
 
-def _check_units(extraction: BookExtraction, result: AlignmentResult, side: str) -> dict:
+def inspect_alignment_side(extraction: BookExtraction, result: AlignmentResult, side: str) -> dict:
     """Check the output itself, including JSON imported without a slice plan."""
+    if side not in ("source", "target") or extraction.language != getattr(result, f"{side}_lang"):
+        raise ValueError("Alignment side or language differs from the extraction")
     inventory = _Inventory(extraction, side)
     expected = defaultdict(dict)
     for record in extraction.paragraph_segments + extraction.sentence_segments:
@@ -188,12 +190,67 @@ def _check_units(extraction: BookExtraction, result: AlignmentResult, side: str)
     }
 
 
+def inspect_saved_books(
+    alignment: AlignmentResult, books, *, retain_unmatched: bool = False,
+) -> tuple[AlignmentResult, dict]:
+    """Check a saved draft against each edition locally. Never fill holes inside an aligned document."""
+    from zipfile import BadZipFile
+
+    from ebooklib.epub import EpubException
+    from lxml.etree import XMLSyntaxError
+
+    from api import extract_book
+
+    if len(books) != 2:
+        raise ValueError("Supply both original EPUBs in source, target order")
+    if not alignment.pairs or alignment.aligner_name == "external":
+        raise ValueError("Checking EPUB inventories requires a native draft with original locations")
+    result = {}
+    grain = "paragraph" if alignment.granularity == "paragraph" else "sentence"
+    for side, path in zip(("source", "target"), books):
+        try:
+            view = extract_book(
+                path, language=getattr(alignment, f"{side}_lang"), granularity=grain,
+                extract_mode=alignment.extract_mode, include_sentences=grain == "sentence",
+            )
+        except (EpubException, XMLSyntaxError, BadZipFile) as error:
+            raise ValueError(f"Cannot read the {side} EPUB for the local coverage check") from error
+        summary = inspect_alignment_side(view, alignment, side)
+        # Chapter IDs may include titles. Expose only numeric locations.
+        spine = {c.chapter_id: c.spine_idx for c in view.chapters}
+        used = {s.chapter_idx for p in alignment.pairs for s in getattr(p, side)}
+        for key in ("incomplete_body", "partial_paragraphs"):
+            for row in summary[key]:
+                row["spine"] = spine[row.pop("chapter_id")]
+        summary["inside_aligned_spines"] = sum(
+            r["end_para"] - r["start_para"] + 1 for r in summary["incomplete_body"] if r["spine"] in used
+        )
+        if retain_unmatched and summary["incomplete_body_count"]:
+            if summary["inside_aligned_spines"] or summary["partial_paragraphs"]:
+                raise ValueError(f"Check missing {side} text inside an aligned document or partial paragraph first")
+            missing = {(r["spine"], i) for r in summary["incomplete_body"]
+                       for i in range(r["start_para"], r["end_para"] + 1)}
+            additional = [replace(record.segment, alignment_role="retain", filter_reason=f"unmatched_{side}_chapter")
+                          for record in view.paragraph_segments if _position(record.segment) in missing]
+            field = f"retained_{side}_segments"
+            alignment = replace(alignment, **{field: [*getattr(alignment, field), *additional]})
+            summary = inspect_alignment_side(view, alignment, side)
+            if summary["incomplete_body_count"]:
+                raise ValueError(f"Incomplete {side} coverage after retaining unmatched documents")
+            summary["inside_aligned_spines"] = 0
+            summary["added_paragraphs"] = len(additional)
+        result[side] = summary
+        del view
+    result["complete"] = all(not result[side]["incomplete_body_count"] for side in ("source", "target"))
+    return alignment, result
+
+
 def inspect_alignment(source: BookExtraction, target: BookExtraction, result: AlignmentResult) -> dict:
     """Require unique ordered units from the two supplied editions, and report gaps."""
     if (source.language, target.language) != (result.source_lang, result.target_lang):
         raise ValueError("Alignment languages differ from the two extractions")
-    coverage = {"source": _check_units(source, result, "source"),
-                "target": _check_units(target, result, "target")}
+    coverage = {"source": inspect_alignment_side(source, result, "source"),
+                "target": inspect_alignment_side(target, result, "target")}
     coverage["complete"] = not any(s["incomplete_body_count"] for s in coverage.values())
     return coverage
 

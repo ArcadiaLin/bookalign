@@ -413,12 +413,30 @@ function showCoverage() {
   const names={hold:"暂停，先核对章节",agree:"章节相符",uncertain:"章节存疑",one_sided:"单侧内容",
     pending:"未取得判断",bypassed:"略过章节判断"};
   panel.hidden=false;
-  panel.open=!items.length||held>0||c.mostly_gap_blocks>0;
-  panel.classList.toggle("warn",!!(held||c.unchecked_pairs||c.unanswered_followups||c.mostly_gap_blocks));
+  const missing=data.inventory?.complete===false;
+  panel.open=!items.length||held>0||c.mostly_gap_blocks>0||missing;
+  panel.classList.toggle("warn",!!(held||c.unchecked_pairs||c.unanswered_followups||c.mostly_gap_blocks||missing));
   $("coverage").textContent="章节与进度　·　核对 "+c.screened_pairs+" / "+c.selected_pairs+" 个配对　·　锁定 "+
     c.locked_pairs+"　·　未核对 "+c.unchecked_pairs+(held?"　·　暂停 "+held+" 处":"")+
-    (c.unanswered_followups?"　·　追问未完成 "+c.unanswered_followups+" 次":"");
+    (c.unanswered_followups?"　·　追问未完成 "+c.unanswered_followups+" 次":"")+
+    (missing?"　·　正文未覆盖完整":"");
   list.append(text("p","文档编号从 1 开始。配对区间从 0 开始，不含终点。章节概率来自抽样，未经校准。","muted"));
+  if(missing) {
+    for(const [side,label] of [["source","原文"],["target","译文"]]) {
+      const inv=data.inventory[side];
+      if(!inv.incomplete_body_count) continue;
+      const details=text("details","");
+      details.append(text("summary",label+"有 "+inv.incomplete_body_count+" 段未覆盖完整，请核对版本、附文和选章"));
+      if(inv.inside_aligned_spines||inv.partial_paragraphs.length)
+        details.append(text("p","已配对文档内有 "+inv.inside_aligned_spines+" 段未覆盖完整，只有部分句子的段落共 "+
+          inv.partial_paragraphs.length+" 段。请先核对切片和抽取结果。","muted"));
+      else details.append(text("p","缺口都在未配对的文档中。确认应单独保留后，可使用 retain-unmatched 另存。","muted"));
+      for(const r of inv.incomplete_body)
+        details.append(text("p","文档 "+(r.spine+1)+" · 第 "+(r.start_para+1)+" 至 "+(r.end_para+1)+" 段"));
+      list.append(details);
+    }
+  } else list.append(text("p",data.inventory?"两本 EPUB 的正文清单均已覆盖。":
+    "本轮仅检查已有配对，未与两本原始 EPUB 核对正文清单。","muted"));
   if(c.first_unchecked_pair!==null) list.append(text("p","首个未核对配对　"+c.first_unchecked_pair,"signal"));
   if(data.focus) list.append(text("p","抽检与疑点复查 · 未选中 "+c.not_selected_pairs+" 个配对，计入未核对。","muted"));
   if(c.mostly_gap_blocks) list.append(text("p","有 "+c.mostly_gap_blocks+
@@ -511,7 +529,7 @@ function openWindow(i) {
   $("scroll").scrollTop=0;
   if(!w) {
     if(data.kind==="proofread"&&!items.length) {
-      const unchecked=data.coverage.unchecked_pairs>0||data.coverage.unanswered_followups>0;
+      const unchecked=data.coverage.unchecked_pairs>0||data.coverage.unanswered_followups>0||data.inventory?.complete===false;
       $("clear").querySelector("svg").hidden=unchecked;
       $("cleartitle").textContent=unchecked?"仍有待核对的范围":"本轮没有可编辑疑点";
       $("cleartext").textContent="请查看上方的章节与进度。只有拿到逐行判断的配对才计入已核对。";
@@ -544,7 +562,7 @@ function openWindow(i) {
   $("status").textContent=done(i)?"已确认":w.status==="suggest"?"模型建议改动":
     w.status==="agree"?"模型同意原方案":w.followup_reason?"追问未完成 · "+(waiting[w.followup_reason]||"待确认"):
     w.alternative_path?"有备选 · 证据不足":(waiting[w.reason]||"待确认");
-  const unit=data.granularity==="sentence"?" 句":" 段";
+  const unit=data.granularity==="sentence"?" 句":data.granularity==="mixed"?" 单元":" 段";
   $("src").replaceChildren("原文 · "+language(data.source_lang),text("span",w.source.length+unit));
   $("tgt").replaceChildren("译文 · "+language(data.target_lang),text("span",w.target.length+unit));
   showPath(decisions.get(w.id)||w.candidates[0]);

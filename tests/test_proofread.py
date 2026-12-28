@@ -390,3 +390,65 @@ def test_focus_samples_quiet_spans_and_reports_chapter_imbalance_before_spending
     part = proofread(shifted(70), scope="rows", focus=True, session=session(tmp_path))
     assert part["windows"] and all(w["reason"] == "incomplete_context" for w in part["windows"])
     assert all(r["stage"] == "rows" for r in part["requests"])
+
+
+def test_optional_inventory_catches_legacy_gaps_and_rejects_wrong_editions_before_spending(tmp_path):
+    from benchmarks.demo import demo
+    from bookalign.slices import inspect_saved_books
+
+    demo(tmp_path)
+    book = load_alignment_result(tmp_path / "alignment.json")
+    books = (tmp_path / "source.epub", tmp_path / "target.epub")
+    good = proofread(book, books=books, scope="chapters")
+    assert good["inventory"]["complete"] and good["coverage"]["missing_body_paragraphs"] == {"source": 0, "target": 0}
+    assert "chapter_id" not in json.dumps(good)
+    dm = session(tmp_path)
+    with pytest.raises(ValueError, match="native draft"):
+        proofread(replace(book, aligner_name="external"), session=dm, books=books)
+    with pytest.raises(ValueError, match="native draft"):
+        inspect_saved_books(replace(book, pairs=[]), books, retain_unmatched=True)
+    with pytest.raises(ValueError):
+        proofread(book, session=dm, books=books[::-1])
+    with pytest.raises(ValueError, match="read the source EPUB"):
+        proofread(book, session=dm, books=(tmp_path/"alignment.json", books[1]))
+    with pytest.raises(ValueError, match="overwrite inputs"):
+        write_review_artifacts(tmp_path / "alignment.json", books[0], evaluator=proofread, books=books, session=dm)
+    assert not dm.backend.asked
+    partial = replace(book, pairs=book.pairs[1:])
+    report = proofread(partial, books=books, pair_range=(2, 5), scope="rows", session=dm)
+    assert report["coverage"]["selected_pairs"] == 3  # Checking the books still covers the whole draft.
+    assert report["coverage"]["missing_body_paragraphs"] == {"source": 1, "target": 1}
+    missing = report["inventory"]["source"]
+    assert missing["inside_aligned_spines"] == 1
+    assert missing["incomplete_body"] == [{"spine": 0, "start_para": 0, "end_para": 0}]
+    with pytest.raises(ValueError, match="inside an aligned"):
+        inspect_saved_books(partial, books, retain_unmatched=True)
+
+
+def test_wholly_unmatched_documents_can_be_retained_explicitly_without_touching_pairs(tmp_path):
+    from benchmarks.demo import demo
+    from bookalign.slices import inspect_saved_books
+
+    demo(tmp_path)
+    book = load_alignment_result(tmp_path / "alignment.json")
+    legacy = replace(book, pairs=book.pairs[8:])
+    before = deepcopy(legacy)
+    books = (tmp_path / "source.epub", tmp_path / "target.epub")
+    recovered, check = inspect_saved_books(legacy, books, retain_unmatched=True)
+    assert check["complete"] and check["source"]["added_paragraphs"] == 8
+    assert check["target"]["added_paragraphs"] == 8
+    assert legacy == before and recovered.pairs == legacy.pairs
+    assert all(s.filter_reason == "unmatched_source_chapter" for s in recovered.retained_source_segments[-8:])
+    assert inspect_saved_books(recovered, books, retain_unmatched=True)[0] == recovered
+
+
+def test_mixed_input_coalesces_sentences_and_respects_job_breaks():
+    book = draft(["a", "b", "c"], ["x", "y", "z"])
+    book.granularity = "mixed"
+    for i, p in enumerate(book.pairs[:2]):
+        for u in p.source + p.target:
+            u.sentence_idx = i
+            u.paragraph_idx = 0
+    book.pairs[2].job_id = "paragraph"
+    assert [c["rows"] for c in proofread(book)["chapters"]] == [1, 1]
+    assert [c["rows"] for c in proofread(book, level="unit")["chapters"]] == [2, 1]

@@ -261,7 +261,8 @@ def write_review_artifacts(
 ) -> tuple[AlignmentResult, dict]:
     """Render a queue and an optional editor from one immutable file snapshot."""
     session = options.get("session")
-    check_outputs([source], [output, html], directories=[session.cache_dir] if session else [])
+    check_outputs([source, *(options.get("books") or ())], [output, html],
+                  directories=[session.cache_dir] if session else [])
     alignment, identity = load_alignment_snapshot(source)
     result = evaluator(alignment, **options)
     result["alignment_sha256"] = identity

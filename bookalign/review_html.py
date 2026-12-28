@@ -51,7 +51,7 @@ def write_review_html(alignment: AlignmentResult, report: dict, output: Path) ->
                 chapter["preview"]["neighbor"] = samples(other.right)
         payload.update(kind="proofread", selection=report["selection"], coverage=report["coverage"],
                        scope=report["scope"], level=report["level"], focus=report["focus"],
-                       chapters=chapters, skipped=report["skipped"])
+                       chapters=chapters, skipped=report["skipped"], inventory=report["inventory"])
     encoded = json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
     encoded = encoded.replace("&", r"\u0026").replace("<", r"\u003c").replace(">", r"\u003e")
     page = Path(__file__).with_name("review_template.html").read_text(encoding="utf-8")

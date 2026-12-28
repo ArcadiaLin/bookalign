@@ -54,11 +54,11 @@ def restore_cache(folder: Path):
             stream.write(line)
 
 
-def replay(folder, cache, *, scope="full"):
+def replay(folder, cache, *, scope="full", books=None):
     session = DecisionSession(GeminiBackend(), cache)
     book, report = write_review_artifacts(
         folder / "alignment.json", folder / "report.json", folder / "review.html",
-        evaluator=proofread, session=session, scope=scope,
+        evaluator=proofread, session=session, scope=scope, books=books,
     )
     if session.calls or session.hits != report["planned_requests"] or report["coverage"]["unanswered_by_reason"]:
         raise ValueError(f"Incomplete offline replay for {folder.name}")
@@ -85,9 +85,9 @@ def paragraph_scores(book, cases):
     return rows
 
 
-def assess(folder, cache, cases):
+def assess(folder, cache, cases, *, books=None):
     """Only in these labelled examples, simulate choosing every closed candidate."""
-    book, report = replay(folder, cache)
+    book, report = replay(folder, cache, books=books)
     patch = {k: report[k] for k in ("version", "alignment_sha256", "selection")}
     patch.update(kind="proofread", edits=[])
     for w in report["windows"]:
@@ -156,7 +156,7 @@ def run(output: Path):
         output_path=harbor / "draft.epub", aligner=LengthAligner(rules=True),
         alignment_json_output_path=harbor / "alignment.json",
     )
-    summary["harbor"] = assess(harbor, cache, cases)
+    summary["harbor"] = assess(harbor, cache, cases, books=(harbor / "source.epub", harbor / "target.epub"))
     summary["harbor-swapped"] = swapped(output / "harbor-swapped", book, cache)
 
     story = load_suite(STORY)
@@ -169,7 +169,7 @@ def run(output: Path):
         folder.mkdir()
         run_bilingual_epub_pipeline(**settings, aligner=aligner, output_path=folder / "draft.epub",
                                     alignment_json_output_path=folder / "alignment.json")
-        summary[name] = assess(folder, cache, story)
+        summary[name] = assess(folder, cache, story, books=(source, target))
         reviewed = folder / "reviewed.json"
         if reviewed.exists():
             for mode in ("simple", "source_layout"):

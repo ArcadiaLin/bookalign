@@ -65,7 +65,7 @@ def build_queues(alignment: AlignmentResult, start: int, stop: int, level: str) 
     pairs = alignment.pairs[start:stop]
     left = [s for p in pairs for s in p.source]
     right = [s for p in pairs for s in p.target]
-    paragraphs = level == "paragraph" and alignment.granularity == "sentence"
+    paragraphs = level == "paragraph" and alignment.granularity in ("sentence", "mixed")
     a, ends_a = _units(left, paragraphs)
     b, ends_b = _units(right, paragraphs)
     rows = []

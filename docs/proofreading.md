@@ -32,6 +32,26 @@ uv run --locked python -m bookalign.proofread out/alignment.json --focus --outpu
 
 一个区间在章节、任务、人工锁或用户指定的端点处结束。单个配对本身横跨多个章节时会标记 `cross_chapter`，其余部分继续处理。单边整章、保留附录和人工确认的内容不交给段落模型。`retained_source` 和 `retained_target` 统计的是配对以外的单元数。
 
+## 对照原书补查覆盖
+
+如果初稿来自 BookAlign，且保留了制作时的两本 EPUB，建议在花费模型额度前做一次整书检查。即使只准备复核 `--pair-range` 指定的一小段，`--books` 也会在本机核对整份初稿、单侧配对和保留材料。
+
+```sh
+uv run --locked python -m bookalign.proofread out/alignment.json --books books/source.epub books/target.epub --dm off --scope chapters --output out/coverage-plan.json --html out/coverage-plan.html
+```
+
+遇到已有单元的内容或位置不符、重复、乱序时，程序会在请求模型前报错。若只有遗漏，会列出缺口，仍可继续校对已有配对。`coverage.missing_body_paragraphs` 分别统计原文、译文里未完整覆盖的正文段数。`inventory.source` 和 `inventory.target` 记录具体位置。
+
+- `incomplete_body` 按文档及连续段落列出区间，`spine`、`start_para` 和 `end_para` 从 0 开始，**包含最后一段**。页面用从 1 开始的文档号和段号。
+- `partial_paragraphs` 列出只覆盖了部分句子的段落。`inside_aligned_spines` 统计缺口中有多少段在已参加配对的文档里。这两种情况都要先回查抽取或切片。
+- 整个文档没有参加配对时，先检查选章、版本和附文。如果本应对译，回到选章步骤。若已确认所有这些内容都应单独保留，可执行下列本地命令。
+
+```sh
+uv run --locked python -m bookalign.parallel retain-unmatched out/alignment.json --books books/source.epub books/target.epub --output out/retained.json
+```
+
+此命令只把未配对文档中缺失的完整正文段加入对应侧的保留清单，标记为 `unmatched_source_chapter` 或 `unmatched_target_chapter`。两侧都通过覆盖检查后才写入新文件。已有配对和人工锁保持原状。请保留旧文件，用 `out/retained.json` 重新生成校对页和补丁。清单覆盖完整只说明抽取出的正文有去处，无法证明选章和翻译对应正确。
+
 ## 显式启用模型
 
 **以下 Gemini 命令会把选中的书稿片段发送到 Google，可能收费。** 先确认可外发的材料和限额。只查章节时，每区间每侧抽取开头、中间、末尾各 160 个字符，短于或等于 480 字符的一侧会完整发送。逐行和追问会发送选中单元的文字。HTML 含正文和章节节选，即使 `--dm off` 也要在本地妥善保管。

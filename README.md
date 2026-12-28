@@ -81,6 +81,8 @@ uv run --locked python -m benchmarks.proofread_eval --output out/proofread-demo
 
 第一条只做本地预检。去掉 `--focus` 可估算全查。第二条独立演示 Gemini 如何检查同一故事的两种初稿，全程离线。打开 `out/proofread-demo/labse/review.html`，点「有分歧」查看被并入上一段的增译。对照 `length/review.html` 的连续错位和 `clock-swapped/review.html` 的换章提示。
 
+旧初稿还可以加 `--books books/source.epub books/target.epub`，先在本地查出从未进入配对或保留清单的正文。确认整份文档应单独保留后，可用 [`retain-unmatched`](docs/proofreading.md#对照原书补查覆盖) 另存补全的初稿。
+
 已有 TSV、JSONL 或纯文字双语 EPUB 时，用 `bookalign.parallel` 导入。范围、费用、启用模型和确认步骤见[双队列校对手册](docs/proofreading.md)，实测用量和误报见[重放记录](benchmarks/proofread_replay/README.md)。
 
 ## 让 Agent 协助处理疑点

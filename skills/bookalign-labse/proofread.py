@@ -16,6 +16,7 @@ from decision_session import DecisionSession, JevBackend
 from models.types import AlignmentResult
 from proof_queries import chapter_query, neighbor_query, queue_answers, queue_query, row_query
 from review import _chapter_ranges, add_decision_options, decision_session, write_review_artifacts
+from slices import inspect_saved_books
 
 
 class _Requests:
@@ -361,6 +362,7 @@ def proofread(
     alignment: AlignmentResult, *, session: DecisionSession | None = None,
     scope: str = "full", level: str = "paragraph", focus: bool = False,
     batch_size: int = 8, lookahead: int = 4,
+    books: tuple[Path, Path] | list[Path] | None = None,
     threshold: float = 0.85, pair_range: tuple[int, int] | list[int] | None = None,
 ) -> dict:
     """Read the draft only. Each screened pair belongs to one and only one check."""
@@ -383,6 +385,9 @@ def proofread(
         raise ValueError("Use a zero-based pair range with an exclusive end inside the alignment")
     start, stop = pair_range or (0, count)
     blocks, skipped = _inventory(alignment, start, stop, level)
+    inventory = None
+    if books is not None:
+        _, inventory = inspect_saved_books(alignment, books)
     chapters = [
         {"block": n, "pairs": list(b.bounds), "source_spine": b.source_spine, "target_spine": b.target_spine,
          "source_units": len(b.left), "target_units": len(b.right), "rows": len(b.rows)}
@@ -401,11 +406,16 @@ def proofread(
             windows.extend(_screen(alignment, block, entry, requests, batch_size, lookahead, threshold, selected))
     for rank, window in enumerate(sorted(windows, key=lambda w: w["minimum_row_probability"]), 1):
         window["rank"] = rank
+    coverage = _coverage(alignment, start, stop, chapters, skipped, requests.log)
+    if inventory:
+        coverage["missing_body_paragraphs"] = {
+            side: inventory[side]["incomplete_body_count"] for side in ("source", "target")
+        }
     return {
         "version": 1, "mode": "proofread", "pair_count": count, "score_kind": alignment.score_kind,
         "scope": scope, "level": level, "focus": focus, "selection": [start, stop], "batch_size": batch_size,
         "lookahead": lookahead, "threshold": threshold, "locked_pairs": sum(p.locked for p in alignment.pairs),
-        "coverage": _coverage(alignment, start, stop, chapters, skipped, requests.log),
+        "coverage": coverage, "inventory": inventory,
         "chapters": chapters, "skipped": skipped, "requests": requests.log,
         "chapter_counts": dict(Counter(c["status"] for c in chapters)),
         "planned_requests": len(requests.log),
@@ -422,6 +432,8 @@ def main() -> None:
     parser.add_argument("alignment", type=Path)
     parser.add_argument("--output", type=Path, required=True, help="Text-free proofread report")
     parser.add_argument("--html", type=Path, help="Local review editor containing suspected passages")
+    parser.add_argument("--books", type=Path, nargs=2, metavar=("ORIGINAL", "TRANSLATION"),
+                        help="Also check the entire native draft locally against both EPUBs before screening")
     parser.add_argument("--scope", choices=("full", "chapters", "rows"), default="full",
                         help="Check sections then rows, just sections, or rows of already verified sections")
     parser.add_argument("--level", choices=("paragraph", "unit"), default="paragraph",
@@ -438,7 +450,7 @@ def main() -> None:
     try:
         _, report = write_review_artifacts(
             args.alignment, args.output, args.html, evaluator=proofread, session=decision_session(parser, args),
-            scope=args.scope, level=args.level, focus=args.focus, pair_range=args.pair_range,
+            scope=args.scope, level=args.level, focus=args.focus, pair_range=args.pair_range, books=args.books,
             batch_size=args.batch_size, lookahead=args.lookahead, threshold=args.threshold,
         )
     except (ValueError, InvalidOperation, OSError) as error:
