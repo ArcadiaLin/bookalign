@@ -2333,6 +2333,14 @@ def _copy_metadata(
         out_book.add_author(author)
 
 
+def _simple_side_html(segments) -> str:
+    """Keep the visible space between units, and their boundaries for later proofreading."""
+    parts = [html.escape(s.text.strip()) for s in segments if s.text.strip()]
+    if len(parts) <= 1:
+        return ''.join(parts)
+    return ' '.join(f'<span class="bookalign-unit">{part}</span>' for part in parts)
+
+
 def _build_chapter_html(
     *,
     chapter_title: str,
@@ -2349,11 +2357,16 @@ def _build_chapter_html(
         previous = key
 
     body_parts = [f'<h1>{html.escape(chapter_title)}</h1>']
+    last_job = None
     for paragraph in paragraphs:
         body_parts.append('<section class="paragraph-block">')
         for pair in paragraph:
-            source_text = _join_segment_texts(pair.source)
-            target_text = _join_segment_texts(pair.target)
+            source_text = _simple_side_html(pair.source)
+            target_text = _simple_side_html(pair.target)
+            flags = ' data-bookalign-locked="1"' if pair.locked else ''
+            if last_job is not None and pair.job_id != last_job:
+                flags += ' data-bookalign-job-start="1"'
+            last_job = pair.job_id
             source_class = 'source-sentence empty-source' if not source_text else 'source-sentence'
             target_class = 'target-sentence empty-target' if not target_text else 'target-sentence'
             source_text = source_text or '[原文缺失]'
@@ -2366,9 +2379,9 @@ def _build_chapter_html(
             body_parts.append(
                 ''.join(
                     [
-                        '<div class="sentence-pair">',
-                        f'<p class="{source_class}">{html.escape(source_text)}</p>',
-                        f'<p class="{target_class}">{html.escape(target_text)}</p>',
+                        f'<div class="sentence-pair"{flags}>',
+                        f'<p class="{source_class}">{source_text}</p>',
+                        f'<p class="{target_class}">{target_text}</p>',
                         '</div>',
                     ]
                 )

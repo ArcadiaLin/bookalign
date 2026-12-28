@@ -36,6 +36,7 @@ SHARED = (
     "models/__init__.py",
     "models/types.py",
     "output_paths.py",
+    "parallel.py",
     "plan.py",
     "proof_queries.py",
     "proofread.py",
