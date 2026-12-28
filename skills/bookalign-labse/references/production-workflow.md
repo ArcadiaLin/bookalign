@@ -132,3 +132,17 @@ python SKILL/scripts/inspect_review.py draft/alignment.json proof.json --below-a
 - Report `screened_pairs`, `unchecked_pairs`, `unanswered_followups` and retained inventories separately. Repeat with identical inputs and cache to reuse completed judgments within a new authorized budget. An empty window list can mean the budget ran out or chapter checks are pending.
 - Use the existing correction and rebuild commands for native results. External data can enter via `python SKILL/parallel.py import input.jsonl --source-lang en --target-lang zh --output draft/alignment.json`. Each record has `source` and `target` strings or ordered arrays, an optional repeated chapter label `chapter` and optional `locked` flag. Use null for a gap. A headerless two-column TSV can separate chapters with blank rows. A simple paired EPUB is also accepted. Never infer strict alternation from an arbitrary layout.
 - For external text use `python SKILL/parallel.py export reviewed.json --output reviewed.jsonl` or a new `.epub` destination. Native JSON preserves more information than text interchange. External pairs lack original EPUB locations.
+
+## Typeset a reading edition
+
+Use the original EPUBs and a native alignment JSON with verified paragraph locations. This optional reflowable edition supports one document per chapter on each side. It projects sentence pairs onto full paragraphs. Explicit note targets and unique printed star labels become chapter footnotes with backlinks. Other unpaired documents remain available as appendices or source materials.
+
+```sh
+python edition.py plan original.epub translation.epub draft/alignment.json --output edition.json
+python edition.py build original.epub translation.epub draft/alignment.json --plan edition.json --output reading.epub --report typesetting.json --html reading.html
+```
+
+- Check `metadata`, `pages` and `review.cases`. Give single-language essays the role `appendix` and source plates or colophons the role `reference`. Keep the notes index. Supply an optional JPEG or PNG with `--cover`.
+- Each chapter row contains the ordered zero-based paragraph numbers on both sides. Only regroup adjacent units within one unlocked section. Preserve original order, headings, scene boundaries and the complete paragraph inventory, including intentional single-sided material.
+- Both stages are offline by default. Only when authorized, add `--dm gemini --env-file .env --max-requests 2 --cache-dir edition-cache` to the planning command. This mode sends counts and structural signals only. For a local replay use `--dm gemini-replay --cache-dir edition-cache`. Inspect the evidence in the originals. To approve a verified proposal, set its case's `accept` to `true`. Leave unresolved choices pending. Promotion isolation requires explicit coordinates from `archive_candidates` in `archive`; no DM answer authorizes removal.
+- Review `counts`, `accepted_suggestions`, `archived`, `flattened_inline_tags` and `links`. Test the actual reading experience, note returns and any ebook-specific formatting. Keep books, HTML, plans and reports local. The HTML embeds the entire edition.

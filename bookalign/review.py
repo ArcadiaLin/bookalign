@@ -275,9 +275,9 @@ def write_review_artifacts(
     return alignment, result
 
 
-def add_decision_options(parser: argparse.ArgumentParser) -> None:
+def add_decision_options(parser: argparse.ArgumentParser, *, payload: str = "selected passages") -> None:
     parser.add_argument("--dm", choices=("off", "replay", "jev", "gemini-replay", "gemini"), default="off",
-                        help="Only jev and gemini send selected passages to a provider and may incur charges. "
+                        help=f"Only jev and gemini send {payload} to a provider and may incur charges. "
                              "Use replay for Jev or gemini-replay for Gemini to read the local cache only.")
     parser.add_argument("--env-file", type=Path, help="Explicit Gemini settings file, only with --dm gemini")
     parser.add_argument("--cache-dir", type=Path, help="Default: decision-cache beside the report")

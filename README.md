@@ -4,7 +4,7 @@
 
 **普通电脑就能做段落对照。** 安装基础依赖后，抽取、对齐、校对和重建都可离线运行，无需 GPU、模型权重或 API 密钥。项目主要面向日中、英中小说。句级对齐保留 Bertalign 和 LaBSE 路线。
 
-[双队列校对](docs/proofreading.md) · [小窗口复核](docs/decision-review.md) · [Agent Skill](skills/bookalign-labse/SKILL.md) · [评测与数据](benchmarks/README.md) · [技术说明](TECHNICAL.md) · [演进路线](docs/roadmap.md)
+[双队列校对](docs/proofreading.md) · [整理成书](docs/reading-edition.md) · [小窗口复核](docs/decision-review.md) · [Agent Skill](skills/bookalign-labse/SKILL.md) · [评测与数据](benchmarks/README.md) · [技术说明](TECHNICAL.md) · [演进路线](docs/roadmap.md)
 
 ## 先试一把
 
@@ -86,6 +86,17 @@ uv run --locked python -m benchmarks.proofread_eval --output out/proofread-demo
 旧初稿还可以加 `--books books/source.epub books/target.epub`，先在本地查出从未进入配对或保留清单的正文。确认整份文档应单独保留后，可用 [`retain-unmatched`](docs/proofreading.md#对照原书补查覆盖) 另存补全的初稿。
 
 已有 TSV、JSONL 或纯文字双语 EPUB 时，用 `bookalign.parallel` 导入。范围、费用、启用模型和确认步骤见[双队列校对手册](docs/proofreading.md)，实测用量和误报见[重放记录](benchmarks/proofread_replay/README.md)。
+
+## 把已有对齐稿整理成书
+
+如果正文每章各占一个文档，可以用两本原书和已有的 BookAlign JSON 生成阅读版。它按原书位置还原被分开的段落，合并对应的章题与分节，给两套注释建立章内往返链接。解说、译后记、年谱和版本资料可以分开编排。
+
+```sh
+uv run --locked python -m bookalign.edition plan books/source.epub books/target.epub out/alignment.json --output out/edition.json
+uv run --locked python -m bookalign.edition build books/source.epub books/target.epub out/alignment.json --plan out/edition.json --output out/reading.epub --report out/edition-checks.json --html out/reading.html
+```
+
+两条命令默认离线。先检查计划里的 `chapters`、`pages` 和 `review.cases`。可选的 DM 仅根据结构特征建议归位，正文和书名留在本地。封面、确认方式、支持的注释格式与限制见[整理成书](docs/reading-edition.md)。
 
 ## 让 Agent 协助处理疑点
 
