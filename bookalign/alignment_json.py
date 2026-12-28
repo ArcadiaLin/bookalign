@@ -14,6 +14,7 @@ def save_alignment_result(alignment: AlignmentResult, path: str | Path) -> Path:
         'target_lang': alignment.target_lang,
         'granularity': alignment.granularity,
         'extract_mode': alignment.extract_mode,
+        'score_kind': alignment.score_kind,
         'pairs': [_pair_to_dict(pair) for pair in alignment.pairs],
         'retained_source_segments': [_segment_to_dict(segment) for segment in alignment.retained_source_segments],
         'retained_target_segments': [_segment_to_dict(segment) for segment in alignment.retained_target_segments],
@@ -35,6 +36,7 @@ def load_alignment_result(path: str | Path) -> AlignmentResult:
         target_lang=payload.get('target_lang', ''),
         granularity=payload.get('granularity', ''),
         extract_mode=payload.get('extract_mode', 'filtered_preserve'),
+        score_kind=payload.get('score_kind', 'unknown'),
         retained_source_segments=[_segment_from_dict(item) for item in payload.get('retained_source_segments', [])],
         retained_target_segments=[_segment_from_dict(item) for item in payload.get('retained_target_segments', [])],
     )

@@ -16,6 +16,7 @@ if str(COPY_ROOT) not in sys.path:
     sys.path.insert(0, str(COPY_ROOT))
 
 import api  # noqa: E402
+import production  # noqa: E402
 import service  # noqa: E402
 from align.bertalign_adapter import BertalignAdapter  # noqa: E402
 
@@ -240,3 +241,40 @@ def test_review_unaligned_segments(tmp_path: Path):
     assert review["items"][0]["target_text"] == ""
     assert review["regions"][0]["source_text"] == "丙。"
     assert review["regions"][0]["start_pair_id"] == "pair-000002"
+
+
+def test_translation_only_step_stays_in_place_across_different_spine_indices():
+    from align.aligner import build_aligned_pairs
+    from epub.builder import _collect_paragraph_injections
+    from models.types import AlignmentResult, Segment
+
+    src = [Segment(text, "", 1, i, 0) for i, text in enumerate(["A", "B"])]
+    tgt = [Segment(text, "", 3, i, 0) for i, text in enumerate(["a", "extra", "b"])]
+    pairs = build_aligned_pairs(src, tgt, [([0], [0], 1), ([], [1], 1), ([1], [2], 1)])
+    result = AlignmentResult(pairs, "ja", "en", "sentence")
+    assert service.review_unaligned_segments(result)["items"][0]["pair_id"] == "pair-000001"
+    injections = _collect_paragraph_injections(result, target_lang="en")[1]
+    assert [block.target_segments for block in injections] == [tgt[:2], tgt[2:]]
+
+
+def test_production_distinguishes_incomplete_preview_from_full_book(tmp_path: Path):
+    path = _write_book(_book("Sample", "zh", [("正文", "<p>甲。</p><p>乙。</p>")]), tmp_path / "s.epub")
+    chapter_id = api.extract_book(path, language="zh").chapters[0].chapter_id
+    spec = {"chapter_id": chapter_id, "end_para": 0}
+    args = dict(
+        source_epub_path=path, target_epub_path=path, artifacts_dir=tmp_path / "out",
+        source_lang="zh", target_lang="zh", aligner=StubBertalignAdapter(),
+        slice_plan={"jobs": [{"source": spec, "target": spec}]},
+    )
+    with pytest.raises(ValueError, match="Unselected body"):
+        production.run_bilingual_production(**args)
+    outputs = production.run_bilingual_production(**args, allow_partial=True)
+    assert not outputs["slice_coverage"]["complete"]
+    assert Path(outputs["output_epub"]).name == "preview.epub"
+    assert not (tmp_path / "out" / "bilingual.epub").exists()
+    args.update(slice_plan=None, alignment_json_input_path=outputs["alignment_json"], aligner=None)
+    with pytest.raises(ValueError, match="Incomplete alignment JSON"):
+        production.run_bilingual_production(**args)
+    reloaded = production.run_bilingual_production(**args, allow_partial=True)
+    assert reloaded["slice_coverage"]["target"]["incomplete_body_count"] == 1
+    assert Path(reloaded["output_epub"]).name == "preview.epub"

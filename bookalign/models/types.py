@@ -93,6 +93,8 @@ class AlignmentResult:
     extract_mode: str = 'filtered_preserve'
     retained_source_segments: list[Segment] = field(default_factory=list)
     retained_target_segments: list[Segment] = field(default_factory=list)
+    # Legacy results use fixed adapter scores, never assume a probability.
+    score_kind: str = 'unknown'
 
 
 @dataclass

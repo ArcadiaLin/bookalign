@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-from dataclasses import asdict
 import json
 from pathlib import Path
 
-from align.aligner import align_segments
+from slices import align_from_slice_plan, inspect_alignment, inspect_slice_plan
 from alignment_json import load_alignment_result, save_alignment_result
 from api import extract_book, load_epub, save_extraction_json
 from epub.builder import build_bilingual_epub, build_bilingual_epub_on_source_layout
-from models.types import AlignmentResult, BookExtraction, Segment, SegmentRecord
+from models.types import AlignmentResult, BookExtraction
 
 
 def build_bilingual_epub_from_alignment(
@@ -91,6 +90,7 @@ def run_bilingual_production(
     source_lang: str,
     target_lang: str,
     aligner,
+    allow_partial: bool = False,
     slice_plan: dict | None = None,
     alignment_json_input_path: str | Path | None = None,
     builder_mode: str = "source_layout",
@@ -111,21 +111,31 @@ def run_bilingual_production(
 
     if alignment_json_input_path is not None:
         alignment = load_alignment_result(alignment_json_input_path)
-        slice_manifest = {"mode": "alignment_json_input", "path": str(Path(alignment_json_input_path))}
+        coverage = inspect_alignment(source_extraction, target_extraction, alignment)
+        if not coverage["complete"] and not allow_partial:
+            raise ValueError(f"Incomplete alignment JSON: {coverage}. Use --allow-partial for a preview.")
+        slice_manifest = {"mode": "alignment_json_input", "path": str(Path(alignment_json_input_path)),
+                          "coverage": coverage}
     else:
         alignment, slice_manifest = align_from_slice_plan(
             source_extraction=source_extraction,
             target_extraction=target_extraction,
             slice_plan=slice_plan,
             aligner=aligner,
+            require_complete=not allow_partial,
         )
 
-    alignment_path = save_alignment_result(alignment, artifacts_dir / "alignment.json")
+    if writeback_mode == "inline" and alignment.granularity != "sentence":
+        raise ValueError("Inline writeback requires sentence granularity")
+    alignment_path = artifacts_dir / "alignment.json"
+    if alignment_json_input_path is None or Path(alignment_json_input_path).resolve() != alignment_path.resolve():
+        save_alignment_result(alignment, alignment_path)
     (artifacts_dir / "slice_manifest.json").write_text(
         json.dumps(slice_manifest, ensure_ascii=False, indent=2),
         encoding="utf-8",
     )
-    output_epub_path = artifacts_dir / "bilingual.epub"
+    complete = slice_manifest.get("coverage", {}).get("complete")
+    output_epub_path = artifacts_dir / ("preview.epub" if complete is False else "bilingual.epub")
     build_bilingual_epub_from_alignment(
         alignment=alignment,
         source_extraction=source_extraction,
@@ -141,6 +151,7 @@ def run_bilingual_production(
     )
     return {
         "artifacts_dir": str(artifacts_dir),
+        "slice_coverage": slice_manifest.get("coverage"),
         "source_extraction_json": str(source_extraction_path),
         "target_extraction_json": str(target_extraction_path),
         "slice_manifest_json": str(artifacts_dir / "slice_manifest.json"),
@@ -149,128 +160,11 @@ def run_bilingual_production(
     }
 
 
-def align_from_slice_plan(
-    *,
-    source_extraction: BookExtraction,
-    target_extraction: BookExtraction,
-    slice_plan: dict | None,
-    aligner,
-) -> tuple[AlignmentResult, dict[str, object]]:
-    jobs = _normalize_jobs(source_extraction, target_extraction, slice_plan)
-    combined = AlignmentResult(
-        pairs=[],
-        source_lang=source_extraction.language,
-        target_lang=target_extraction.language,
-        granularity="sentence",
-    )
-    manifest_jobs = []
-    for job in jobs:
-        granularity = job.get("granularity", "sentence")
-        source_records = _select_records(source_extraction, job["source"], granularity=granularity)
-        target_records = _select_records(target_extraction, job["target"], granularity=granularity)
-        result = align_segments(
-            [record.segment for record in source_records["alignable"]],
-            [record.segment for record in target_records["alignable"]],
-            source_lang=source_extraction.language,
-            target_lang=target_extraction.language,
-            granularity=granularity,
-            aligner=aligner,
-        )
-        combined.pairs.extend(result.pairs)
-        combined.retained_source_segments.extend(record.segment for record in source_records["retained"])
-        combined.retained_target_segments.extend(record.segment for record in target_records["retained"])
-        manifest_jobs.append(
-            {
-                "job_id": job["job_id"],
-                "granularity": granularity,
-                "source": _materialize_slice_manifest(job["source"], source_records),
-                "target": _materialize_slice_manifest(job["target"], target_records),
-                "pair_count": len(result.pairs),
-            }
-        )
-    return combined, {"mode": "slice_plan", "jobs": manifest_jobs}
-
-
 def write_json(path: str | Path, payload: dict | list) -> Path:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
     return path
-
-
-def _materialize_slice_manifest(spec: dict, selected: dict[str, list[SegmentRecord]]) -> dict[str, object]:
-    payload = dict(spec)
-    payload["alignable_count"] = len(selected["alignable"])
-    payload["retained_count"] = len(selected["retained"])
-    payload["text_preview"] = " ".join(record.segment.text for record in selected["alignable"][:3])[:240]
-    return payload
-
-
-def _normalize_jobs(
-    source_extraction: BookExtraction,
-    target_extraction: BookExtraction,
-    slice_plan: dict | None,
-) -> list[dict]:
-    if not slice_plan:
-        raise ValueError(
-            "slice_plan is required for production alignment; "
-            "implicit chapter-by-index pairing has been removed"
-        )
-
-    if "jobs" in slice_plan:
-        return [
-            {
-                "job_id": job.get("job_id", f"job-{index + 1:03d}"),
-                "source": job["source"],
-                "target": job["target"],
-                "granularity": job.get("granularity", "sentence"),
-            }
-            for index, job in enumerate(slice_plan["jobs"])
-        ]
-
-    if "pairs" in slice_plan:
-        return [
-            {
-                "job_id": pair.get("job_id", f"pair-{index + 1:03d}"),
-                "source": pair["source"],
-                "target": pair["target"],
-                "granularity": pair.get("granularity", "sentence"),
-            }
-            for index, pair in enumerate(slice_plan["pairs"])
-        ]
-    raise ValueError("slice_plan must contain either 'jobs' or 'pairs'")
-
-
-def _select_records(
-    extraction: BookExtraction,
-    spec: dict,
-    *,
-    granularity: str,
-) -> dict[str, list[SegmentRecord]]:
-    chapter_ref = spec["chapter_id"]
-    start_para = spec.get("start_para")
-    end_para = spec.get("end_para")
-    exclude_note_like = bool(spec.get("exclude_note_like", False))
-    include_retained = bool(spec.get("include_retained", True))
-
-    records = extraction.sentence_segments if granularity == "sentence" else extraction.paragraph_segments
-    chapter_records = [record for record in records if record.chapter_id == chapter_ref]
-    if start_para is not None:
-        chapter_records = [record for record in chapter_records if record.segment.paragraph_idx >= start_para]
-    if end_para is not None:
-        chapter_records = [record for record in chapter_records if record.segment.paragraph_idx <= end_para]
-
-    alignable = []
-    retained = []
-    for record in chapter_records:
-        if exclude_note_like and record.segment.is_note_like:
-            retained.append(record)
-            continue
-        if record.segment.alignment_role == "align":
-            alignable.append(record)
-        elif include_retained:
-            retained.append(record)
-    return {"alignable": alignable, "retained": retained}
 
 
 def _book_from_extraction(extraction: BookExtraction):

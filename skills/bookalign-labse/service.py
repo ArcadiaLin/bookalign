@@ -16,7 +16,7 @@ from lxml import etree
 from alignment_json import load_alignment_result, save_alignment_result
 from align.aligner import align_segments
 from align.bertalign_adapter import BertalignAdapter
-from api import get_chapter_records, list_chapters, load_epub
+from api import _resolve_chapter, get_chapter_records, list_chapters, load_epub
 from epub.builder import build_bilingual_epub, build_bilingual_epub_on_source_layout
 from epub.cfi import resolve_cfi as resolve_epub_cfi
 from epub.extractor import extract_text_from_cfi
@@ -25,6 +25,7 @@ from models.types import AlignmentResult, BookExtraction, ChapterInfo, SegmentRe
 from pipeline import extract_sentence_chapters, match_extracted_chapters
 from production import build_bilingual_epub_from_alignment as build_bilingual_epub_artifact
 from production import build_bilingual_epub_from_alignment_json as build_bilingual_epub_artifact_from_json
+from slices import inspect_slice_plan
 
 _NON_WORD_RE = re.compile(r"[^\w]+", re.UNICODE)
 _RULES: dict[str, dict] = {}
@@ -356,6 +357,7 @@ def get_alignment_summary(alignment: AlignmentResult) -> dict:
         "source_lang": alignment.source_lang,
         "target_lang": alignment.target_lang,
         "granularity": alignment.granularity,
+        "score_kind": alignment.score_kind,
         "pair_count": len(alignment.pairs),
         "source_segment_count": source_segments,
         "target_segment_count": target_segments,
@@ -1138,13 +1140,6 @@ _SUPPORTED_RULE_TYPES = {
     "sentence_split_override",
     "inline_cleanup",
 }
-
-
-def _resolve_chapter(extraction: BookExtraction, chapter_id: str | int) -> ChapterInfo:
-    for chapter in extraction.chapters:
-        if chapter.chapter_id == chapter_id or chapter.chapter_idx == chapter_id or chapter.spine_idx == chapter_id:
-            return chapter
-    raise KeyError(f"Unknown chapter reference: {chapter_id}")
 
 
 def _chapter_payload(extraction: BookExtraction, chapter: ChapterInfo, *, view: str) -> dict:

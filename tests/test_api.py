@@ -84,6 +84,22 @@ def test_extract_book_assigns_unique_chapter_ids_for_duplicate_titles():
     assert [chapter.chapter_id for chapter in extraction.chapters] == ['第一章', '第一章-2']
 
 
+def test_nav_spine_gap_keeps_paragraphs_and_sentences_in_same_chapter():
+    book = _book('Gap', 'zh', [('甲', '<p>甲。</p>'), ('乙', '<p>乙。</p>')])
+    book.spine.insert(0, book.get_item_with_id('nav'))
+    extraction = extract_book(book, language='zh')
+    assert [ch.spine_idx for ch in extraction.chapters] == [1, 2]
+    for records in (extraction.paragraph_segments, extraction.sentence_segments):
+        assert [(r.chapter_id, r.segment.chapter_idx) for r in records] == [('甲', 1), ('乙', 2)]
+
+
+def test_chapter_ids_do_not_depend_on_opening_sentence_or_collide_with_suffixes():
+    book = _book('Labels', 'zh', [('', '<p>甲。</p>'), ('A', '<p>乙。</p>'),
+                                  ('A', '<p>丙。</p>'), ('A-2', '<p>丁。</p>')])
+    ids = [c.chapter_id for c in extract_book(book, language='zh').chapters]
+    assert ids == ['chapter1-xhtml', 'a', 'a-2', 'a-2-2']
+
+
 def test_get_chapter_records_defaults_to_all_segments_and_supports_filters():
     book = _book(
         'Target',

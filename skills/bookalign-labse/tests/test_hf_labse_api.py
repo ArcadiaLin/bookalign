@@ -3,8 +3,9 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-import numpy as np
 import pytest
+
+np = pytest.importorskip("numpy")
 
 COPY_ROOT = Path(__file__).resolve().parents[1]
 if str(COPY_ROOT) not in sys.path:

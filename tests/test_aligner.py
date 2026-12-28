@@ -1,3 +1,5 @@
+import pytest
+
 from bookalign.align.aligner import align_segments, build_aligned_pairs
 from bookalign.align.bertalign_adapter import BertalignAdapter
 from bookalign.models.types import Segment
@@ -70,6 +72,26 @@ def test_bertalign_adapter_returns_empty_for_empty_input():
     adapter = BertalignAdapter()
     assert adapter.align([], ['x']) == []
     assert adapter.align(['x'], []) == []
+
+
+def test_missing_indices_become_single_sided_pairs_in_path_order():
+    src = [_segment(f's{i}') for i in range(3)]
+    tgt = [_segment(f't{i}', chapter_idx=3) for i in range(4)]
+    pairs = build_aligned_pairs(src, tgt, [([0], [0], 1), ([1], [2], 1)])
+    assert [(p.source, p.target) for p in pairs] == [
+        (src[:1], tgt[:1]), ([], tgt[1:2]), (src[1:2], tgt[2:3]),
+        (src[2:], []), ([], tgt[3:]),
+    ]
+
+
+@pytest.mark.parametrize('beads', [
+    [([], [], 1)], [([-1], [0], 1)], [([0], [2], 1)], [([0, 0], [1], 1)],
+    [([0], [1], 1), ([1], [0], 1)], [([1], [0], 1), ([1], [1], 1)],
+])
+def test_invalid_backend_path_is_rejected(beads):
+    segments = [_segment('x'), _segment('y')]
+    with pytest.raises(ValueError):
+        build_aligned_pairs(segments, segments, beads)
 
 
 def test_build_aligned_pairs_maps_indices_back_to_segments():

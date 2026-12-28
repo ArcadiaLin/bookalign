@@ -422,7 +422,8 @@ def test_align_books_can_locally_realign_suspect_windows():
 
     assert len(aligner.calls) >= 2
     assert all(len(pair.source) == 1 and len(pair.target) == 1 for pair in result.pairs)
-    assert len(result.pairs) >= 11
+    assert [p.source[0].paragraph_idx for p in result.pairs] == list(range(12))
+    assert [p.target[0].paragraph_idx for p in result.pairs] == list(range(12))
 
 
 def test_run_bilingual_epub_pipeline_can_save_alignment_json(tmp_path: Path):
@@ -525,10 +526,18 @@ def test_build_bilingual_epub_from_alignment_json_reuses_saved_alignment(tmp_pat
     assert output_path.exists()
 
 
+@pytest.fixture
+def kinkaku_paths():
+    source = Path('books/金閣寺 (三島由紀夫) (Z-Library).epub')
+    target = Path('books/金阁寺 (三岛由纪夫) (Z-Library).epub')
+    if not source.is_file() or not target.is_file():
+        pytest.skip('Local Japanese and Chinese Kinkaku EPUBs are required')
+    return source, target
+
+
 @pytest.mark.integration
-def test_match_extracted_chapters_with_real_kinkaku_books():
-    source_book = read_epub(Path('books/金閣寺 (三島由紀夫) (Z-Library).epub'))
-    target_book = read_epub(Path('books/金阁寺 (三岛由纪夫) (Z-Library).epub'))
+def test_match_extracted_chapters_with_real_kinkaku_books(kinkaku_paths):
+    source_book, target_book = map(read_epub, kinkaku_paths)
 
     source_chapters = extract_sentence_chapters(source_book, language='ja')
     target_chapters = extract_sentence_chapters(target_book, language='zh')
@@ -541,14 +550,14 @@ def test_match_extracted_chapters_with_real_kinkaku_books():
 
 @pytest.mark.integration
 def test_run_bilingual_epub_pipeline_with_real_kinkaku_books_uses_matched_body_chapters(
-    tmp_path: Path,
+    tmp_path: Path, kinkaku_paths,
 ):
     output_path = tmp_path / 'kinkaku-aligned.epub'
     aligner = StubAligner()
 
     result = run_bilingual_epub_pipeline(
-        source_epub_path=Path('books/金閣寺 (三島由紀夫) (Z-Library).epub'),
-        target_epub_path=Path('books/金阁寺 (三岛由纪夫) (Z-Library).epub'),
+        source_epub_path=kinkaku_paths[0],
+        target_epub_path=kinkaku_paths[1],
         output_path=output_path,
         source_lang='ja',
         target_lang='zh',

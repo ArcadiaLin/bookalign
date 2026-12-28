@@ -96,7 +96,10 @@ def extract_sentence_chapters(
 ) -> list[ExtractedChapter]:
     """Extract sentence segments from each readable spine document."""
 
-    splitter = SentenceSplitter(language=language)
+    return _extract_chapters(book, extract_mode=extract_mode, splitter=SentenceSplitter(language=language))
+
+
+def _extract_chapters(book: epub.EpubBook, *, extract_mode: str, splitter: SentenceSplitter | None):
     chapters: list[ExtractedChapter] = []
     for spine_idx, doc in get_spine_documents(book):
         segments = extract_segments(
@@ -516,6 +519,9 @@ def align_extracted_chapters(
         src_lang=source_lang,
         tgt_lang=target_lang,
     )
+    granularity = getattr(engine, 'granularity', 'sentence')
+    if granularity != 'sentence' and enable_local_realign:
+        raise ValueError('Local sentence realignment is incompatible with paragraph alignment')
 
     pairs = []
     chapter_matches = match_extracted_chapters(
@@ -524,13 +530,14 @@ def align_extracted_chapters(
         chapter_match_mode=chapter_match_mode,
     )
     matched_target_spine_idxs = {match.target_chapter.spine_idx for match in chapter_matches}
+    matched_source_spine_idxs = {match.source_chapter.spine_idx for match in chapter_matches}
     for chapter_match in chapter_matches:
         chapter_result = align_segments(
             chapter_match.source_chapter.alignment_segments,
             chapter_match.target_chapter.alignment_segments,
             source_lang=source_lang,
             target_lang=target_lang,
-            granularity='sentence',
+            granularity=granularity,
             aligner=engine,
         )
         if enable_local_realign:
@@ -548,26 +555,10 @@ def align_extracted_chapters(
         pairs=pairs,
         source_lang=source_lang,
         target_lang=target_lang,
-        granularity='sentence',
-        retained_source_segments=[
-            segment
-            for chapter in source_chapters
-            for segment in chapter.retained_segments
-        ],
-        retained_target_segments=[
-            segment
-            for segment in _merge_retained_segments(
-                [
-                    segment
-                    for chapter in target_chapters
-                    for segment in chapter.retained_segments
-                ],
-                _collect_unmatched_target_alignment_segments(
-                    target_chapters,
-                    matched_target_spine_idxs=matched_target_spine_idxs,
-                ),
-            )
-        ],
+        granularity=granularity,
+        score_kind=getattr(engine, 'score_kind', 'unknown'),
+        retained_source_segments=_collect_retained(source_chapters, matched_source_spine_idxs, 'source'),
+        retained_target_segments=_collect_retained(target_chapters, matched_target_spine_idxs, 'target'),
     )
 
 
@@ -621,9 +612,11 @@ def _realign_suspect_windows(
             continue
 
         original_window = pairs[replace_start : replace_end + 1]
+        # A boundary may intersect a multi-segment step. Re-align every
+        # segment being removed, including the outer part of a split/merge.
         candidate = align_segments(
-            src_segments[src_start : src_end + 1],
-            tgt_segments[tgt_start : tgt_end + 1],
+            [s for pair in original_window for s in pair.source],
+            [s for pair in original_window for s in pair.target],
             source_lang=source_lang,
             target_lang=target_lang,
             granularity='sentence',
@@ -636,7 +629,7 @@ def _realign_suspect_windows(
         pairs[replace_start : replace_end + 1] = candidate
         pairs = _rerun_suffix_after_window(
             pairs,
-            replace_end=replace_end,
+            replace_end=replace_start + len(candidate) - 1,
             src_segments=src_segments,
             tgt_segments=tgt_segments,
             src_lookup=src_lookup,
@@ -651,6 +644,7 @@ def _realign_suspect_windows(
         source_lang=alignment.source_lang,
         target_lang=alignment.target_lang,
         granularity=alignment.granularity,
+        score_kind=alignment.score_kind,
         extract_mode=alignment.extract_mode,
         retained_source_segments=alignment.retained_source_segments,
         retained_target_segments=alignment.retained_target_segments,
@@ -929,8 +923,12 @@ def align_books(
     """Extract and align two books chapter by chapter."""
 
     resolved_match_mode = _resolve_chapter_match_mode(chapter_match_mode, extract_mode=extract_mode)
-    source_chapters = extract_sentence_chapters(source_book, language=source_lang, extract_mode=extract_mode)
-    target_chapters = extract_sentence_chapters(target_book, language=target_lang, extract_mode=extract_mode)
+    if getattr(aligner, 'granularity', 'sentence') == 'paragraph':
+        source_chapters = _extract_chapters(source_book, extract_mode=extract_mode, splitter=None)
+        target_chapters = _extract_chapters(target_book, extract_mode=extract_mode, splitter=None)
+    else:
+        source_chapters = extract_sentence_chapters(source_book, language=source_lang, extract_mode=extract_mode)
+        target_chapters = extract_sentence_chapters(target_book, language=target_lang, extract_mode=extract_mode)
     source_alignment_chapters = [chapter for chapter in source_chapters if chapter.alignment_segments]
     target_alignment_chapters = [chapter for chapter in target_chapters if chapter.alignment_segments]
     result = align_extracted_chapters(
@@ -943,11 +941,10 @@ def align_books(
         enable_local_realign=enable_local_realign,
     )
     result.extract_mode = extract_mode
-    result.retained_source_segments = [
-        segment
-        for chapter in source_chapters
-        for segment in chapter.retained_segments
-    ]
+    result.retained_source_segments = _merge_retained_segments(
+        [segment for chapter in source_chapters for segment in chapter.retained_segments],
+        result.retained_source_segments,
+    )
     result.retained_target_segments = _merge_retained_segments(
         [
             segment
@@ -959,21 +956,22 @@ def align_books(
     return result
 
 
-def _collect_unmatched_target_alignment_segments(
-    target_chapters: list[ExtractedChapter],
-    *,
-    matched_target_spine_idxs: set[int],
+def _collect_retained(
+    chapters: list[ExtractedChapter],
+    matched: set[int],
+    side: str,
 ) -> list[Segment]:
     retained: list[Segment] = []
-    for chapter in target_chapters:
-        if chapter.spine_idx in matched_target_spine_idxs:
+    for chapter in chapters:
+        retained.extend(chapter.retained_segments)
+        if chapter.spine_idx in matched:
             continue
         for segment in chapter.alignment_segments:
             retained.append(
                 replace(
                     segment,
                     alignment_role='retain',
-                    filter_reason=segment.filter_reason or 'unmatched_target_chapter',
+                    filter_reason=segment.filter_reason or f'unmatched_{side}_chapter',
                 )
             )
     return retained

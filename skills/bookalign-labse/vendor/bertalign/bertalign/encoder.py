@@ -1,7 +1,6 @@
 import json
 import numpy as np
 import os
-import torch
 from urllib import request
 
 from bertalign.utils import yield_overlaps
@@ -20,10 +19,13 @@ class Encoder:
         request_timeout=60.0,
     ):
         requested_device = (device or 'auto').strip().lower()
-        if requested_device == 'auto':
-            requested_device = 'cuda' if torch.cuda.is_available() else 'cpu'
-        if backend == 'local' and requested_device.startswith('cuda') and not torch.cuda.is_available():
-            raise RuntimeError('CUDA device was requested for Bertalign, but torch.cuda.is_available() is False.')
+        if backend == 'local':
+            import torch
+
+            if requested_device == 'auto':
+                requested_device = 'cuda' if torch.cuda.is_available() else 'cpu'
+            if requested_device.startswith('cuda') and not torch.cuda.is_available():
+                raise RuntimeError('CUDA device was requested for Bertalign, but torch.cuda.is_available() is False.')
         self.device = requested_device
         self.model_name = model_name
         self.backend = backend

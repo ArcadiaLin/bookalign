@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from numbers import Integral
+
 from bookalign.align.base import BaseAligner
 from bookalign.align.bertalign_adapter import BertalignAdapter
 from bookalign.models.types import AlignedPair, AlignmentResult, Segment
@@ -12,13 +14,39 @@ def build_aligned_pairs(
     tgt_segments: list[Segment],
     beads: list[tuple[list[int], list[int], float]],
 ) -> list[AlignedPair]:
-    """Map alignment beads back to segment groups."""
+    """Preserve path order and expose unreported gaps as single-sided pairs.
+
+    The two books have unrelated spine/paragraph coordinates. Only positions
+    in the original input lists define order within a slice.
+    """
     pairs: list[AlignedPair] = []
+    src_next = tgt_next = 0
+
+    def fill_gaps(src_stop: int, tgt_stop: int) -> None:
+        pairs.extend(AlignedPair([s], [], 0.0) for s in src_segments[src_next:src_stop])
+        pairs.extend(AlignedPair([], [t], 0.0) for t in tgt_segments[tgt_next:tgt_stop])
+
     for src_ids, tgt_ids, score in beads:
-        source = [src_segments[idx] for idx in src_ids]
-        target = [tgt_segments[idx] for idx in tgt_ids]
-        pairs.append(AlignedPair(source=source, target=target, score=score))
+        if not src_ids and not tgt_ids:
+            raise ValueError('Empty alignment step')
+        src_start = _step_start(src_ids, src_next, len(src_segments), 'source')
+        tgt_start = _step_start(tgt_ids, tgt_next, len(tgt_segments), 'target')
+        fill_gaps(src_start, tgt_start)
+        src_next, tgt_next = src_start + len(src_ids), tgt_start + len(tgt_ids)
+        pairs.append(AlignedPair(src_segments[src_start:src_next], tgt_segments[tgt_start:tgt_next], score))
+    fill_gaps(len(src_segments), len(tgt_segments))
     return pairs
+
+
+def _step_start(indices: list[int], cursor: int, size: int, side: str) -> int:
+    if not indices:
+        return cursor
+    start = indices[0]
+    if (any(isinstance(i, bool) or not isinstance(i, Integral) for i in indices)
+            or start < cursor or start + len(indices) > size
+            or list(indices) != list(range(start, start + len(indices)))):
+        raise ValueError(f'Invalid {side} alignment step {indices!r} at index {cursor} of {size}')
+    return start
 
 
 def align_segments(
@@ -35,6 +63,8 @@ def align_segments(
         src_lang=source_lang,
         tgt_lang=target_lang,
     )
+    if getattr(engine, 'granularity', granularity) != granularity:
+        raise ValueError(f'This aligner requires {engine.granularity} granularity, got {granularity}')
     beads = engine.align(
         [segment.text for segment in src_segments],
         [segment.text for segment in tgt_segments],
@@ -44,6 +74,7 @@ def align_segments(
         source_lang=source_lang,
         target_lang=target_lang,
         granularity=granularity,
+        score_kind=getattr(engine, 'score_kind', 'unknown'),
     )
 
 

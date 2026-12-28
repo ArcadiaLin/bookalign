@@ -11,6 +11,7 @@ from _bootstrap import ensure_skill_root
 ensure_skill_root()
 
 from align.bertalign_adapter import BertalignAdapter  # noqa: E402
+from epub.audit import audit_epub  # noqa: E402
 from production import run_bilingual_production, write_json  # noqa: E402
 import service  # noqa: E402
 
@@ -25,6 +26,10 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--source-epub", required=True, help="Source/original EPUB path.")
     parser.add_argument("--target-epub", required=True, help="Target/translation EPUB path.")
     parser.add_argument("--artifacts-dir", required=True, help="Output artifact directory.")
+    parser.add_argument(
+        "--allow-partial", action="store_true",
+        help="Permit unselected body paragraphs and write preview.epub for partial plans.",
+    )
     parser.add_argument("--source-lang", default="ja", help="Source language code. Default: ja")
     parser.add_argument("--target-lang", default="zh", help="Target language code. Default: zh")
     parser.add_argument(
@@ -114,6 +119,7 @@ def main() -> None:
         target_lang=args.target_lang,
         aligner=aligner,
         slice_plan=slice_plan,
+        allow_partial=args.allow_partial,
         alignment_json_input_path=args.alignment_json_input,
         builder_mode=args.builder_mode,
         writeback_mode=args.writeback_mode,
@@ -125,6 +131,10 @@ def main() -> None:
     )
 
     alignment = service.read_alignment_artifact(outputs["alignment_json"], view="stats")
+    alignment["slice_coverage"] = outputs["slice_coverage"]
+    audit = audit_epub(outputs["output_epub"])
+    outputs["epub_audit_json"] = str(write_json(Path(args.artifacts_dir) / "epub_audit.json", audit))
+    outputs["epub_issues"] = audit["counts"]
     write_json(Path(args.artifacts_dir) / "alignment_report.json", alignment)
     service.export_review_html_from_artifact(
         outputs["alignment_json"],

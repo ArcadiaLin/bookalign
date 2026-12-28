@@ -37,6 +37,8 @@ def _load_vendor_module():
 class BertalignAdapter(BaseAligner):
     """Project-facing adapter over the vendored Bertalign implementation."""
 
+    score_kind = 'placeholder'
+
     def __init__(
         self,
         *,
