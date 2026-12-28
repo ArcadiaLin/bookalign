@@ -81,6 +81,7 @@ def test_typesetting_preserves_reading_order_ruby_notes_and_confirmed_repairs(or
     assert report["counts"]["scene_breaks"] == 1 and not report["links"]["issues"]
     with ZipFile(output) as z:
         assert z.namelist()[0] == "mimetype" and z.getinfo("mimetype").compress_type == 0
+        assert b"\r" not in z.read("EPUB/reading.css")
         chapter = etree.fromstring(z.read("EPUB/ch01.xhtml"))
         assert chapter.xpath('//*[local-name()="rt"]/text()') == ["はな"]
         assert "四月七日　雪" in "".join(chapter.itertext())

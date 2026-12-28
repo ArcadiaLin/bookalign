@@ -115,7 +115,9 @@ class Package:
             ET.SubElement(meta, "meta", name="cover", content="jacket")
         manifest = add(root, "manifest")
         spine = add(root, "spine", toc="ncx")
-        self.assets["reading.css"] = ("text/css", Path(__file__).with_name("reading.css").read_bytes())
+        # Normalize CRLF in Windows skill archives just like the HTML template.
+        css = Path(__file__).with_name("reading.css").read_text(encoding="utf-8")
+        self.assets["reading.css"] = ("text/css", css.encode("utf-8"))
         self.assets["toc.ncx"] = ("application/x-dtbncx+xml", _ncx(uid, title, self.pages))
         for i, (name, (media, _)) in enumerate(self.assets.items()):
             key = "ncx" if name == "toc.ncx" else f"asset{i}"
