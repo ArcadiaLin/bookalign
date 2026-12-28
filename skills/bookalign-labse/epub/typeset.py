@@ -8,10 +8,10 @@ from hashlib import sha256
 
 from editorial import SIDES, PAUSE
 from epub.package import Package, add
-from epub.structure import compact, plain, tag
+from epub.structure import plain, reading_language, tag, ui_text
 
 _INLINE = {"ruby", "rt", "rp", "br", "em", "strong", "sub", "sup", "i", "b", "u", "s", "q", "small"}
-_STYLES = {"em-sesame": "stress", "gfont": "date", "sub": "subscript", "tcy": "digits"}
+_STYLES = {"em-sesame": "stress", "gfont": "date", "sub": "subscript", "tcy": "digits", "kai": "cursive"}
 
 
 def _clean(text):
@@ -35,11 +35,7 @@ def _reading(node, skip):
 
 
 def _as_text(node, skip):
-    return compact("".join(_reading(node, skip)))
-
-
-def label(side, note):
-    return f"{'原' if side == 0 else '译'}{note.number}"
+    return _clean("".join(_reading(node, skip))).strip()
 
 
 def _note_id(side, note):
@@ -50,16 +46,9 @@ def _block_id(side, sp, p):
     return f"b-{SIDES[side][0]}{sp}-{p}"
 
 
-def _language(book):
-    if book.language != "zh":
-        return book.language
-    language = book.meta.get("language") or "zh"
-    return {"zh-cn": "zh-Hans", "zh-tw": "zh-Hant"}.get(language.lower(), language)
-
-
 def _styles(node):
     classes = node.get("class", "").split()
-    if "btm" in classes or "wb6" in classes:
+    if {"btm", "wb6", "vbooks_author"}.intersection(classes):
         return "signature"
     if PAUSE.fullmatch(plain(node)):
         return "pause"
@@ -79,7 +68,7 @@ class Typesetter:
         self.books = edition.books
         self.plan = plan
         self.package = Package()
-        self.languages = tuple(_language(b) for b in self.books)
+        self.languages = tuple(reading_language(b) for b in self.books)
         self.seen = {}
         self.counts = Counter(groups=0, one_sided_groups=0, notes=0, scene_breaks=0, archived=0)
         self.links = defaultdict(list)
@@ -87,6 +76,12 @@ class Typesetter:
         self.archive = {tuple(item) for item in plan["archive"]}
         self.images = set()
         self.converted = Counter()
+
+    def ui(self, text):
+        return ui_text(self.languages[1], text)
+
+    def _label(self, side, note):
+        return f"{'原' if side == 0 else self.ui('译')}{note.number}"
 
     def record(self, side, sp, p, kind):
         key = _block_id(side, sp, p)
@@ -100,7 +95,7 @@ class Typesetter:
         self.images.add(node)
         _, data = self.books[side].resource(sp, node)
         src = self.package.image(data)
-        alt = node.get("alt") or ("原书用字" if inline else "原版书影")
+        alt = node.get("alt") or self.ui("原书用字" if inline else "原版书影")
         add(parent, "img", src=src, alt=alt, cls="glyph" if inline else "plate")
         self.counts["inline_images" if inline else "plates"] += 1
 
@@ -112,7 +107,7 @@ class Typesetter:
         refid = f"r-{key}-{len(self.links[key]) + 1}"
         self.links[key].append(f"ch{chapter:02}.xhtml#{refid}")
         self.counts["references"] += 1
-        return add(parent, "a", label(side, note), cls="marker", id=refid, kind="noteref",
+        return add(parent, "a", self._label(side, note), cls="marker", id=refid, kind="noteref",
                    href=f"notes{location[0]:02}.xhtml#{key}", role="doc-noteref")
 
     def _copy(self, source, parent, side, sp, chapter, skip, generated):
@@ -153,12 +148,14 @@ class Typesetter:
         if leading:
             self.counts["restored_text_nodes"] += 1
         text = _clean(orig.text).lstrip().removeprefix(prefix)
-        target.text = (leading + text).strip() or None
+        # A final space in the first text node can separate words before a ruby
+        # or other inline element. Only trim at the edges of the entire block.
+        target.text = (leading + text) or None
         generated = set()
         self._copy(orig, target, side, sp, chapter, skip, generated)
         if target.text:
-            target.text = target.text.lstrip()
-        expected = compact(leading) + _as_text(orig, skip | book.replaceable).removeprefix(prefix)
+            target.text = target.text.lstrip() if len(target) else target.text.strip()
+        expected = (leading + _as_text(orig, skip | book.replaceable).removeprefix(prefix)).strip()
         if _as_text(target, generated) != expected:
             raise ValueError(f"Changed characters in {key}")
         return target
@@ -170,14 +167,14 @@ class Typesetter:
             aside = add(body, "aside", cls=SIDES[side], id=key, kind="footnote", role="doc-footnote")
             links = add(aside, "div", cls="note-label")
             for i, href in enumerate(self.links[key], 1):
-                text = f"{label(side, note)}　↩" if i == 1 else f"　↩ {i}"
-                add(links, "a", text, href=href, role="doc-backlink", **{"aria-label": f"返回正文 {label(side, note)}"})
+                text = f"{self._label(side, note)}　↩" if i == 1 else f"　↩ {i}"
+                add(links, "a", text, href=href, role="doc-backlink", **{"aria-label": f"返回正文 {self._label(side, note)}"})
             self.block(aside, side, *note.position, "notes", note=note)
             for pos in note.continuation:
                 self.block(aside, side, *pos, "continued_note_blocks", note=note)
 
-    def parallel(self, body, chapter, number):
-        for index, row in enumerate(chapter["rows"], 1):
+    def parallel(self, body, chapter, number, offset=0):
+        for index, row in enumerate(chapter["rows"], 1 + offset):
             if row in chapter["headings"] or row in chapter["breaks"]:
                 for side, ids in enumerate(row):
                     self.record(side, chapter[SIDES[side]], ids[0], "merged_marks")
@@ -194,7 +191,10 @@ class Typesetter:
             self.counts["groups"] += 1
             inset = any(tag(a) == "blockquote" for side, ids in enumerate(active) for p in ids
                         for a in self.books[side].blocks[chapter[SIDES[side]]][p].iterancestors())
-            group = add(body, "div", id=f"g-{number}-{index}", cls="parallel inset" if inset else "parallel")
+            subheading = any(tag(self.books[side].blocks[chapter[SIDES[side]]][p]) in ("h3", "h4", "h5", "h6")
+                             for side, ids in enumerate(active) for p in ids)
+            style = "parallel" + (" inset" if inset else "") + (" subheading" if subheading else "")
+            group = add(body, "div", id=f"g-{number}-{index}", cls=style)
             for side, ids in enumerate(active):
                 if ids:
                     key = SIDES[side]

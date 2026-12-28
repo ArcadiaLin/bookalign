@@ -11,12 +11,12 @@ import re
 
 from bookalign.align.queues import build_queues
 from bookalign.alignment_json import load_alignment_result
-from bookalign.epub.structure import Volume, plain, read_volume, tag
+from bookalign.epub.structure import Volume, plain, read_volume, reading_language, tag, ui_text
 from bookalign.models.types import AlignmentResult
 
 SIDES = ("source", "target")
 type Row = list[list[int]]
-SCENE = re.compile(r"[＊*✽✳⁂◆◇❖※§·•]{1,8}")
+SCENE = re.compile(r"[＊*✽✳⁂◆◇❖※§·•∴✤]{1,8}")
 _HEADING = re.compile(r"第[一二三四五六七八九十百〇零0-9０-９]+[章节節回卷部篇]")
 PAUSE = re.compile(r"[.…⋯。・]{2,}")
 
@@ -28,38 +28,45 @@ class Edition:
     hashes: dict[str, str]
 
 
-def load_edition(source: Path, target: Path, alignment: Path) -> Edition:
+def load_edition(source: Path, target: Path, alignment: Path, *, restore_printed_notes=False) -> Edition:
     files = {"source": source, "target": target, "alignment": alignment}
     hashes = {key: sha256(path.read_bytes()).hexdigest() for key, path in files.items()}
     result = load_alignment_result(alignment)
     if not result.pairs:
         raise ValueError("The reading edition requires aligned chapters")
-    books = (read_volume(source, result, "source"), read_volume(target, result, "target"))
+    books = tuple(read_volume(files[side], result, side, restore_printed_notes=restore_printed_notes)
+                  for side in SIDES)
     return Edition(result, books, hashes)
 
 
 def _chapters(result):
-    """Map each pair, including one-sided steps, to a unique pair of spine items."""
+    """Keep physical coordinates. Only an established slice may disambiguate a gap."""
     matches = [defaultdict(set), defaultdict(set)]
+    jobs = [defaultdict(set), defaultdict(set)]
     positions = []
     for pair in result.pairs:
         coords = [{s.chapter_idx for s in getattr(pair, side)} for side in SIDES]
         if any(len(values) > 1 for values in coords):
             raise ValueError("Split cross-chapter pairs before planning a reading edition")
         left, right = (next(iter(values), None) for values in coords)
-        positions.append((left, right))
+        positions.append((left, right, pair.job_id))
         if left is not None and right is not None:
-            matches[0][left].add(right)
-            matches[1][right].add(left)
+            for i, (sp, other) in enumerate(((left, right), (right, left))):
+                matches[i][sp].add(other)
+                if pair.job_id:
+                    jobs[i][sp, pair.job_id].add(other)
     keys = []
-    for left, right in positions:
-        if ((left is not None and len(matches[0][left]) != 1)
-                or (right is not None and len(matches[1][right]) != 1)):
-            raise ValueError("The reading edition needs one source and one target document per chapter")
-        if left is None:
-            left = next(iter(matches[1][right]))
-        if right is None:
-            right = next(iter(matches[0][left]))
+    for left, right, job in positions:
+        if left is None or right is None:
+            i = int(left is None)
+            sp = right if i else left
+            options = jobs[i].get((sp, job)) or matches[i][sp]
+            if len(options) != 1:
+                raise ValueError("Ambiguous single-sided paragraph. Use distinct jobs for chapter slices.")
+            other, = options
+            left, right = (other, sp) if i else (sp, other)
+        if len(matches[0][left]) > 1 and len(matches[1][right]) > 1:
+            raise ValueError("Split a many-to-many chapter mapping before typesetting")
         keys.append((left, right))
     start = 0
     for spines, items in groupby(keys):
@@ -68,9 +75,10 @@ def _chapters(result):
         start = stop
 
 
-def _restore(rows, book, sp, side):
-    """Reinsert retained paragraphs without crossing any aligned paragraph on this side."""
-    expected = [p for p in book.blocks[sp] if (sp, p) not in book.note_blocks]
+def _restore(rows, book, sp, side, bounds):
+    """Restore each retained paragraph exactly once, including at a document seam."""
+    begin, end = bounds
+    expected = [p for p in book.blocks[sp] if begin <= p < end and (sp, p) not in book.note_blocks]
     cursor = 0
     restored = []
     for row in rows:
@@ -129,7 +137,7 @@ def _unify_breaks(rows, books, spines, fixed):
     return out
 
 
-def _chapter(edition, spines, start, stop, number):
+def _chapter(edition, spines, start, stop, number, bounds):
     result, books = edition.result, edition.books
     q = build_queues(result, start, stop, "paragraph")
     rows, fixed = [], []
@@ -140,7 +148,7 @@ def _chapter(edition, spines, start, stop, number):
             fixed.append(row)
         rows.append(row)
     for side, (book, sp) in enumerate(zip(books, spines)):
-        rows = _restore(rows, book, sp, side)
+        rows = _restore(rows, book, sp, side, bounds[side])
     rows = _unify_breaks(rows, books, spines, fixed)
     title, headings, breaks = f"第{number}章", [], []
     for row in rows:
@@ -156,10 +164,10 @@ def _chapter(edition, spines, start, stop, number):
             "headings": headings, "breaks": breaks, "locked": fixed}
 
 
-def _page(book, side, sp, last):
+def _page(book, side, sp, last, language):
     nodes = list(book.blocks[sp].values())
     role = "reference" if sp < last else "appendix"
-    title = f"{'原书' if side == 'source' else '译本'}资料 {sp + 1}"
+    title = ui_text(language, f"{'原书' if side == 'source' else '译本'}资料 {sp + 1}")
     if any(pos[0] == sp for pos in book.notes):
         role, title = "notes", "注解"
     elif nodes and (tag(nodes[0]) in ("h1", "h2") or len(plain(nodes[0])) <= 32):
@@ -167,21 +175,64 @@ def _page(book, side, sp, last):
     return {"side": side, "spine": sp, "role": role, "title": title}
 
 
+def _parts(edition):
+    """A chapter may consist of adjacent 1:N or N:1 jobs, never a guessed pairing."""
+    result = edition.result
+    runs = list(_chapters(result))
+    bounds = [[[0, float("inf")] for _ in SIDES] for _ in runs]
+    continued = set()
+    for i in range(1, len(runs)):
+        previous = runs[i-1][0]
+        current, start, stop = runs[i]
+        for j, side in enumerate(SIDES):
+            if previous[j] != current[j]:
+                continue
+            if current[1-j] != previous[1-j] + 1:
+                raise ValueError("Chapter continuations must be adjacent in the spine")
+            first = next(s.paragraph_idx for pair in result.pairs[start:stop] for s in getattr(pair, side))
+            # Retained material up to the next aligned paragraph stays with the preceding slice.
+            bounds[i-1][j][1] = bounds[i][j][0] = first
+            continued.add(i)
+    number, title = 0, ""
+    for i, (spines, start, stop) in enumerate(runs):
+        if i not in continued:
+            number += 1
+        ch = _chapter(edition, spines, start, stop, number, bounds[i])
+        if i in continued:
+            ch["continues_previous"] = True
+            ch["title"] = title
+        else:
+            title = ch["title"]
+        yield ch
+
+
+def reading_chapters(plan):
+    """Keep editing and validation local to each slice, then typeset its chapter once."""
+    chapters = []
+    for part in plan["chapters"]:
+        if not part.get("continues_previous"):
+            chapters.append([])
+        chapters[-1].append(part)
+    return chapters
+
+
 def draft_plan(edition: Edition) -> dict:
-    chapters = [_chapter(edition, spines, start, stop, number)
-                for number, (spines, start, stop) in enumerate(_chapters(edition.result), 1)]
+    chapters = list(_parts(edition))
+    language = reading_language(edition.books[1])
     pages, candidates = [], []
     for side, book in zip(SIDES, edition.books):
         used = {ch[side] for ch in chapters}
-        pages.extend(_page(book, side, sp, max(used)) for sp in book.documents if sp not in used)
+        pages.extend(_page(book, side, sp, max(used), language) for sp in book.documents if sp not in used)
         candidates.extend([side, sp, p] for sp, p in sorted(book.campaigns))
     left, right = (book.meta for book in edition.books)
     return {
         "format": "bookalign.edition.v1", "inputs": edition.hashes.copy(),
         "metadata": {"title": left["title"], "translated_title": right["title"],
                      "author": left["author"], "translator": "", "annotator": "",
-                     "subtitle": "双语对照", "edition_note": ""},
+                     "subtitle": ui_text(language, "双语对照"), "edition_note": ""},
         "chapters": chapters, "pages": pages, "archive_candidates": candidates, "archive": [],
+        "restored_references": [{"side": side, **item} for side, book in zip(SIDES, edition.books)
+                                for item in book.restored_references],
     }
 
 
@@ -204,6 +255,8 @@ def validate_plan(edition: Edition, plan: dict):
     expected = draft_plan(edition)
     if plan["format"] != expected["format"] or plan["inputs"] != expected["inputs"]:
         raise ValueError("Stale plan or changed input files")
+    if plan.get("restored_references", []) != expected["restored_references"]:
+        raise ValueError("Restored note references changed")
     if not all(isinstance(v, str) for v in plan["metadata"].values()) or not plan["metadata"]["title"].strip():
         raise ValueError("Supply a nonempty title and text metadata")
     if len(expected["chapters"]) != len(plan["chapters"]):
@@ -219,6 +272,8 @@ def validate_plan(edition: Edition, plan: dict):
             for unit in getattr(pair, side):
                 jobs[side, unit.chapter_idx, unit.paragraph_idx].add(pair.job_id)
     for ch, original in zip(plan["chapters"], expected["chapters"]):
+        if ch.get("continues_previous") is not original.get("continues_previous"):
+            raise ValueError("Chapter continuation changed")
         if any(ch[k] != original[k] for k in (*SIDES, "locked", "headings", "breaks")):
             raise ValueError("Chapter mapping or protected rows changed")
         if not ch["title"].strip() or (original["headings"] and ch["title"] != original["title"]):

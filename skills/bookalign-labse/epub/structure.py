@@ -12,6 +12,7 @@ from urllib.parse import unquote, urljoin, urlsplit
 from lxml import etree
 
 from api import extract_book
+from epub.extractor import note_container
 from epub.reader import get_metadata, get_spine_documents, read_epub
 from models.types import AlignmentResult
 from slices import inspect_alignment_side
@@ -22,6 +23,26 @@ _MARK = re.compile(r"^([＊*][〇零一二三四五六七八九十百千0-9０-�
 _SYMBOL = re.compile(r"[\[【（(〔［〈]?注?[＊*※†‡✑①-⑳❶-❿〇零一二三四五六七八九十百千\d]+[\]】）)〕］〉.、]?")
 _SPACE = re.compile(r"[\s\u200b\ufeff]+")
 _PROMO = re.compile(r"公众号|扫码关注|扫描二维码|关注微信|加微信|微信公众号")
+
+
+# Only the builder's Chinese controls and fixed captions pass through here.
+# Never convert metadata, quoted text, original titles or publication content.
+_HANT = str.maketrans("两个书内册单号后处头对导录标点种组译语说读资释阅页顺开关换显继续缩设闭间双“”",
+                      "兩個書內冊單號後處頭對導錄標點種組譯語說讀資釋閱頁順開關換顯繼續縮設閉間雙「」")
+
+
+def ui_text(language, text):
+    lang = language.lower()
+    if lang.startswith(("zh-hant", "zh-tw", "zh-hk", "zh-mo")):
+        return text.translate(_HANT)
+    return text
+
+
+def reading_language(book):
+    if book.language != "zh":
+        return book.language
+    language = book.meta.get("language") or "zh"
+    return {"zh-cn": "zh-Hans", "zh-tw": "zh-Hant"}.get(language.lower(), language)
 
 
 def tag(node) -> str:
@@ -68,6 +89,7 @@ class Volume:
     replaceable: set = field(default_factory=set)
     campaigns: set[Position] = field(default_factory=set)
     leading: dict = field(default_factory=dict)
+    restored_references: list[dict] = field(default_factory=list)
 
     def node(self, position):
         spine, paragraph = position
@@ -87,7 +109,7 @@ class Volume:
         return item.media_type, item.get_content()
 
 
-def read_volume(path: Path, result: AlignmentResult, side: str) -> Volume:
+def read_volume(path: Path, result: AlignmentResult, side: str, *, restore_printed_notes=False) -> Volume:
     book = read_epub(path)
     language = getattr(result, f"{side}_lang")
     inventory = extract_book(book, language=language, include_sentences=result.granularity != "paragraph",
@@ -112,7 +134,7 @@ def read_volume(path: Path, result: AlignmentResult, side: str) -> Volume:
         blocks[spine][index] = nodes[0]
     volume = Volume(language, get_metadata(book), docs, blocks, coverage, book)
     _check_blocks(volume)
-    _link_notes(volume, inventory)
+    _link_notes(volume, inventory, restore_printed_notes)
     texts = {(sp, i): plain(n) for sp, items in blocks.items() for i, n in items.items()}
     counts = Counter(texts.values())
     volume.campaigns = {pos for pos, text in texts.items() if pos not in volume.note_blocks
@@ -146,15 +168,63 @@ def _check_blocks(volume: Volume):
                     raise ValueError(f"Unaccounted or nested text in spine {spine}. Check the extraction.")
 
 
-def _note_container(node):
-    for parent in (node, *node.iterancestors()):
-        if (set(parent.get(f"{{{EPUB}}}type", "").split()) & {"footnote", "endnote"}
-                or parent.get("role") in ("doc-footnote", "doc-endnote")):
-            return parent
+def _ruby_key(node):
+    """Only a single base with an explicit reading is evidence for a missing callout."""
+    if (tag(node) == "ruby" and len(node) == 1 and tag(node[0]) == "rt" and not len(node[0])
+            and not compact(node[0].tail or "") and compact(node.text or "") and plain(node[0])):
+        return compact(node.text), plain(node[0])
     return None
 
 
-def _link_notes(volume: Volume, inventory):
+def _restore_printed(volume, printed, markers):
+    """Fill isolated gaps in a printed series only after a unique exact ruby match."""
+    from chapters import _parse_cjk_numeral
+
+    def number(label):
+        token = label[1:]
+        return int(token) if token.isdecimal() else _parse_cjk_numeral(token)
+
+    definitions = {pos: label for label, positions in printed.items() if len(positions) == 1
+                   for pos in positions}
+    events = [(node, (sp, p)) for sp, blocks in volume.blocks.items() for p, block in blocks.items()
+              if (sp, p) not in volume.note_blocks for node in block.iterdescendants()
+              if node in markers or tag(node) == "ruby"]
+    anchors = [(i, markers[node][0], pos[0]) for i, (node, pos) in enumerate(events)
+               if node in markers and markers[node][1]]
+    referenced = {pos for _, pos, _ in anchors}
+    for (a, left, sp), (b, right, end_sp) in zip(anchors, anchors[1:]):
+        mid = (left[0], left[1] + 1)
+        if (sp != end_sp or right != (left[0], left[1] + 2)
+                or mid in referenced or mid not in definitions):
+            continue
+        labels = [definitions[pos] for pos in (left, mid, right)]
+        lo, cur, hi = map(number, labels)
+        if (cur is None or lo != cur - 1 or hi != cur + 1 or len({s[0] for s in labels}) != 1):
+            continue
+        note = volume.node(mid)
+        if not len(note) or compact(note.text or "") != labels[1] or not (key := _ruby_key(note[0])):
+            continue
+        if note[0].tail and not note[0].tail[0].isspace():
+            continue
+        matches = [(ruby, pos) for ruby, pos in events[a+1:b] if _ruby_key(ruby) == key]
+        if len(matches) != 1:
+            continue
+        ruby, pos = matches[0]
+        if any(tag(n) in ("a", "ruby", "rt", "sup") or n in markers for n in ruby.iterancestors()):
+            continue
+        # Only the in-memory tree changes. Leave following punctuation after the callout.
+        ref = etree.Element("sup")
+        ref.text, ref.tail, ruby.tail = labels[1], ruby.tail, None
+        ruby.addnext(ref)
+        markers[ref] = (mid, labels[1], None)
+        volume.restored_references.append({"note": list(mid), "after_ruby_in": list(pos),
+                                           "between": [list(left), list(right)]})
+    # The reading order determines the displayed note numbers on every page.
+    return {n: markers[n] for blocks in volume.blocks.values() for node in blocks.values()
+            for n in node.iterdescendants() if n in markers}
+
+
+def _link_notes(volume: Volume, inventory, restore_printed_notes=False):
     """Resolve explicit targets first. Require an exact bijection for printed star notes."""
     id_map, owners, printed = {}, {}, defaultdict(list)
     continuation = defaultdict(list)
@@ -162,7 +232,7 @@ def _link_notes(volume: Volume, inventory):
         s = record.segment
         pos = s.chapter_idx, s.paragraph_idx
         node = volume.node(pos)
-        owner = _note_container(node)
+        owner = note_container(node)
         if s.paratext_kind == "note_body" or owner is not None:
             if owner is None or not owner.get("id"):
                 owner = node
@@ -201,6 +271,8 @@ def _link_notes(volume: Volume, inventory):
                             raise ValueError(f"Missing or ambiguous printed note at {(spine, index)}")
                         markers[n] = (printed[label][0], label, None)
 
+    if restore_printed_notes and printed:
+        markers = _restore_printed(volume, printed, markers)
     for marker, (pos, prefix, ref) in markers.items():
         if pos not in volume.notes:
             volume.notes[pos] = Note(pos, len(volume.notes) + 1, prefix, continuation=continuation[pos])

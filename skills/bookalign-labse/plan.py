@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 from api import extract_book, save_extraction_json
 from models.types import BookExtraction
-from chapters import ExtractedChapter, match_extracted_chapters
+from chapters import ExtractedChapter, _looks_like_paratext, chapter_number, match_extracted_chapters
 from slices import inspect_slice_plan, inventory_id
 
 
@@ -31,6 +31,53 @@ def _chapters(extraction: BookExtraction, granularity: str):
                 [s for s in segments if s.alignment_role != "align"],
             ))
     return result
+
+
+def _seam(single, first, second):
+    """A cut must be open on both queues and flanked by independent lexical matches."""
+    from align.anchors import lexical_anchors
+    from align.length import LengthAligner
+    from align.path import spans
+
+    n, a, b = map(len, (single, first, second))
+    if min(a, b) < 2 or abs(n - a - b) >= min(abs(n - a), abs(n - b)):
+        return None
+    left = [s.text for s in single]
+    right = [s.text for s in first + second]
+    try:
+        analysis = LengthAligner(rules=True).analyze(left, right)
+    except ValueError:
+        # A chapter exceeding the local search budget must stay pending.
+        return None
+    rows = {j: i for i, k, j, l in spans(analysis.steps) if k - i == l - j == 1}
+    cut = rows.get(a)
+    if not cut or rows.get(a - 1) != cut - 1:
+        return None
+    witnesses = {j for i, (j, _) in lexical_anchors(left, right).items() if rows.get(j) == i}
+    if not (any(a - 8 <= j < a for j in witnesses) and any(a <= j < a + 8 for j in witnesses)):
+        return None
+    return cut
+
+
+def _continuation(match, following, by_spine):
+    """Recognize an unnumbered middle file only between two corresponding chapter starts."""
+    current = (match.source_chapter, match.target_chapter)
+    after = (following.source_chapter, following.target_chapter)
+    if match.heading_number is None or following.heading_number != match.heading_number + 1:
+        return None
+    gaps = [y.spine_idx - x.spine_idx for x, y in zip(current, after)]
+    if sorted(gaps) != [1, 2]:
+        return None
+    split = gaps.index(2)
+    middle = by_spine[split].get(current[split].spine_idx + 1)
+    if (not middle or chapter_number(middle) is not None or _looks_like_paratext(middle)
+            or middle.segments[0].paratext_kind == "chapter_heading"):
+        return None
+    single = current[1-split].alignment_segments
+    cut = _seam(single, current[split].alignment_segments, middle.alignment_segments)
+    if cut is not None:
+        return split, middle.spine_idx, single[cut].paragraph_idx, cut
+    return None
 
 
 def propose_plan(
@@ -69,7 +116,8 @@ def propose_plan(
         if spine is not None:
             raise ValueError(f"Non-monotone chapter match on {side} at spine {spine}")
 
-    for match in matches:
+    by_spine = [{ch.spine_idx: ch for ch in side} for side in (left, right)]
+    for index, match in enumerate(matches):
         src = advance("source", match.source_chapter.spine_idx)
         tgt = advance("target", match.target_chapter.spine_idx)
         counts = (src.alignment_paragraph_count, tgt.alignment_paragraph_count)
@@ -78,8 +126,22 @@ def propose_plan(
             flags.append("possible_paratext")
         if max(counts) >= 6 and max(counts) > 2 * min(counts):
             flags.append("uneven_paragraph_counts")
-        append(source={"chapter_id": src.chapter_id}, target={"chapter_id": tgt.chapter_id},
-               heuristic_score=round(match.score, 4), body_paragraphs=counts, flags=flags)
+        split = None
+        if granularity == "paragraph" and not (src.is_paratext or tgt.is_paratext) and index + 1 < len(matches):
+            split = _continuation(match, matches[index + 1], by_spine)
+        if split is None:
+            append(source={"chapter_id": src.chapter_id}, target={"chapter_id": tgt.chapter_id},
+                   heuristic_score=round(match.score, 4), body_paragraphs=counts, flags=flags)
+            continue
+        side, spine, boundary, cut = split
+        multi, single = ("source", "target") if side == 0 else ("target", "source")
+        head, whole = (src, tgt) if side == 0 else (tgt, src)
+        tail = advance(multi, spine)
+        for part, bounds, size in ((head, {"end_para": boundary - 1}, cut),
+                                   (tail, {"start_para": boundary}, counts[1-side] - cut)):
+            sizes = (part.alignment_paragraph_count, size)
+            append(**{single: {"chapter_id": whole.chapter_id, **bounds}, multi: {"chapter_id": part.chapter_id}},
+                   body_paragraphs=sizes if side == 0 else sizes[::-1], flags=["review_continuation"])
     advance("source", None)
     advance("target", None)
     return {

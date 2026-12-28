@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import dataclass
 import math
 import re
@@ -36,6 +37,7 @@ class ChapterMatch:
     source_chapter: ExtractedChapter
     target_chapter: ExtractedChapter
     score: float
+    heading_number: int | None = None
 
 
 _PARATEXT_TITLE_RE = re.compile(
@@ -139,6 +141,9 @@ def match_extracted_chapters(
     scores[0][0] = 0.0
     source_structural_paratext = _structural_paratext_indexes(source_chapters)
     target_structural_paratext = _structural_paratext_indexes(target_chapters)
+    anchored_src, anchored_tgt = {}, {}
+    if chapter_match_mode == 'structured':
+        anchored_src, anchored_tgt = _heading_anchors(source_chapters, target_chapters)
 
     for i in range(src_len + 1):
         for j in range(tgt_len + 1):
@@ -168,7 +173,8 @@ def match_extracted_chapters(
                     scores[i][j + 1] = skip_target
                     back[i][j + 1] = ('skip_target', i, j)
 
-            if i < src_len and j < tgt_len:
+            if (i < src_len and j < tgt_len
+                    and anchored_src.get(i, j) == j and anchored_tgt.get(j, i) == i):
                 pair_cost = current + _chapter_pair_cost(
                     source_chapters[i],
                     target_chapters[j],
@@ -202,6 +208,7 @@ def match_extracted_chapters(
                 ChapterMatch(
                     source_chapter=source_chapter,
                     target_chapter=target_chapter,
+                    heading_number=chapter_number(source_chapter) if anchored_src.get(prev_i) == prev_j else None,
                     score=_chapter_pair_score(
                         source_chapter,
                         target_chapter,
@@ -390,6 +397,37 @@ def _looks_like_paratext(chapter: ExtractedChapter) -> bool:
     if short_preview and _PARATEXT_TITLE_RE.search(short_preview):
         return True
     return False
+
+
+def chapter_number(chapter: ExtractedChapter) -> int | None:
+    """An explicit, standalone chapter number. Do not treat dates or filenames as anchors."""
+    labels = [getattr(chapter.doc, 'title', '') or '']
+    if chapter.segments and chapter.segments[0].paratext_kind == 'chapter_heading':
+        labels.append(chapter.segments[0].text)
+    numbers = set()
+    for text in labels:
+        label = re.sub(r'\s+', '', text)
+        match = re.fullmatch(r'第([一二三四五六七八九十百千〇零两兩]{1,12}|\d{1,8})章|chapter(\d{1,8})', label, re.I)
+        if match:
+            token = match[1] or match[2]
+            numbers.add(int(token) if token.isdecimal() else _parse_cjk_numeral(token))
+    return numbers.pop() if len(numbers) == 1 else None
+
+
+def _heading_anchors(source, target):
+    """Only protect unambiguous, consecutive numbers in the same order in both books."""
+    def unique(chapters):
+        numbers = [chapter_number(ch) for ch in chapters]
+        counts = Counter(numbers)
+        return {n: i for i, n in enumerate(numbers) if n is not None and counts[n] == 1}
+
+    left, right = unique(source), unique(target)
+    shared = left.keys() & right.keys()
+    anchors = {left[n]: right[n] for n in shared if n - 1 in shared or n + 1 in shared}
+    order = [anchors[i] for i in sorted(anchors)]
+    if order != sorted(order):
+        return {}, {}
+    return anchors, {j: i for i, j in anchors.items()}
 
 
 def _chapter_marker(chapter: ExtractedChapter) -> int | None:

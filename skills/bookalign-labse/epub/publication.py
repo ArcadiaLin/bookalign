@@ -8,7 +8,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 from edition_review import apply_confirmed
-from editorial import SIDES, Edition
+from editorial import SIDES, Edition, reading_chapters
 from epub.audit import audit_epub
 from epub.package import add
 from epub.structure import plain
@@ -35,7 +35,7 @@ def _front(ts, cover):
         body = pkg.page("cover.xhtml", "封面", zh, "cover")
         body.set("class", "cover")
         add(body, "img", src=pkg.image(cover.read_bytes(), cover=True), alt=meta["title"])
-    body = pkg.page("title.xhtml", "扉页", zh, "titlepage")
+    body = pkg.page("title.xhtml", ts.ui("扉页"), zh, "titlepage")
     panel = add(body, "div", cls="titlepage")
     add(panel, "p", meta["subtitle"], cls="eyebrow")
     add(panel, "h1", meta["title"], lang=ja)
@@ -46,51 +46,55 @@ def _front(ts, cover):
         if meta.get(key):
             row = add(credits, "p")
             add(row, "span", meta[key], lang=lang)
-            add(row, "small", label)
-    add(panel, "a", "目　录", cls="entry", href="nav.xhtml")
-    body = pkg.page("nav.xhtml", "目录", zh, "frontmatter")
+            add(row, "small", ts.ui(label))
+    add(panel, "a", ts.ui("目　录"), cls="entry", href="nav.xhtml")
+    body = pkg.page("nav.xhtml", ts.ui("目录"), zh, "frontmatter")
     add(body, "p", meta["subtitle"], cls="eyebrow nav-label")
     nav = add(body, "nav", kind="toc", id="toc")
-    add(nav, "h1", "目录")
+    add(nav, "h1", ts.ui("目录"))
     items = add(nav, "ol", cls="contents")
     marks = add(body, "nav", kind="landmarks", hidden="hidden")
-    add(marks, "h2", "导航")
+    add(marks, "h2", ts.ui("导航"))
     links = add(marks, "ol")
-    for href, kind, text in [("cover.xhtml", "cover", "封面"), ("title.xhtml", "titlepage", "扉页"),
-                             ("nav.xhtml", "toc", "目录"), ("ch01.xhtml", "bodymatter", "正文")]:
+    for href, kind, text in [("cover.xhtml", "cover", "封面"), ("title.xhtml", "titlepage", ts.ui("扉页")),
+                             ("nav.xhtml", "toc", ts.ui("目录")), ("ch01.xhtml", "bodymatter", "正文")]:
         if cover or kind != "cover":
             add(add(links, "li"), "a", text, href=href, kind=kind)
     return items
 
 
 def _chapters(ts, toc):
-    pkg, chapters = ts.package, ts.plan["chapters"]
+    pkg, chapters = ts.package, reading_chapters(ts.plan)
     language = ts.languages[1]
     index = []
-    for number, ch in enumerate(chapters, 1):
+    for number, parts in enumerate(chapters, 1):
+        ch = parts[0]
         filename = f"ch{number:02}.xhtml"
         body = pkg.page(filename, ch["title"], language, "chapter")
         body.set("class", "chapter")
         _masthead(body, ts.plan["metadata"]["title"], ch["title"])
-        ts.parallel(body, ch, number)
+        offset = 0
+        for part in parts:
+            ts.parallel(body, part, number, offset)
+            offset += len(part["rows"])
         item = add(toc, "li", cls="chapter-item")
         add(item, "a", ch["title"], href=filename)
         notes = [entry for entry in ts.locations.values() if entry[0] == number]
-        footer = [("目录", "nav.xhtml")]
+        footer = [(ts.ui("目录"), "nav.xhtml")]
         if notes:
             name = f"notes{number:02}.xhtml"
-            note_title = ch["title"] + "注释"
+            note_title = ch["title"] + ts.ui("注释")
             index.append((note_title, name, len(notes)))
             note_body = pkg.page(name, note_title, language, "footnotes", linear=False)
             note_body.set("class", "notes")
-            _masthead(note_body, ch["title"], "注释")
+            _masthead(note_body, ch["title"], ts.ui("注释"))
             ts.footnotes(number, note_body)
-            _footer(note_body, [("返回" + ch["title"], filename), ("目录", "nav.xhtml")])
+            _footer(note_body, [("返回" + ch["title"], filename), (ts.ui("目录"), "nav.xhtml")])
             nested = add(item, "ol")
-            add(add(nested, "li"), "a", f"注释　{len(notes)}", href=name, **{"aria-label": note_title})
-            footer.append(("本章注释", name))
+            add(add(nested, "li"), "a", ts.ui("注释") + f"　{len(notes)}", href=name, **{"aria-label": note_title})
+            footer.append((ts.ui("本章注释"), name))
         if number < len(chapters):
-            footer.append((chapters[number]["title"] + "　›", f"ch{number+1:02}.xhtml"))
+            footer.append((chapters[number][0]["title"] + "　›", f"ch{number+1:02}.xhtml"))
         _footer(body, footer)
     return index
 
@@ -118,7 +122,7 @@ def _supplement(ts, spec, number, index):
     body = ts.package.page(filename, spec["title"], ts.languages[side],
                            "appendix" if role == "appendix" else "backmatter", linear=role == "appendix")
     body.set("class", "supplement " + role)
-    caption = spec.get("caption", "原书附录" if side == 0 else "译本附录")
+    caption = spec.get("caption", ts.ui("原书附录") if side == 0 else ts.ui("译本附录"))
     header = add(body, "header")
     add(header, "p", caption, cls="eyebrow", lang=ts.languages[1])
     if (visible and len(plain(book.blocks[sp][visible[0]])) <= 36
@@ -135,13 +139,13 @@ def _supplement(ts, spec, number, index):
     for image in images:
         if image not in ts.images:
             ts.picture(body, side, sp, image, inline=False)
-    _footer(body, [("目录", "nav.xhtml"), ("版本说明", "edition.xhtml")])
+    _footer(body, [(ts.ui("目录"), "nav.xhtml"), (ts.ui("版本说明"), "edition.xhtml")])
     return filename
 
 
 def _back(ts, toc, index):
     refs = []
-    body = ts.package.page("edition.xhtml", "版本说明", ts.languages[1], "colophon")
+    body = ts.package.page("edition.xhtml", ts.ui("版本说明"), ts.languages[1], "colophon")
     for i, spec in enumerate(ts.plan["pages"], 1):
         name = _supplement(ts, spec, i, index)
         if name is None:
@@ -156,24 +160,24 @@ def _back(ts, toc, index):
     for name in ["edition.xhtml", *(href for _, href in refs)]:
         pages[name] = pages.pop(name)
     body.set("class", "edition")
-    _masthead(body, ts.plan["metadata"]["subtitle"], "版本说明")
-    add(body, "p", "本册供个人对照阅读。正文依两种底本的顺序分组，原文在前，译文在后。"
-        "同一组内的段落可有分合，单语附文保留原貌。")
+    _masthead(body, ts.plan["metadata"]["subtitle"], ts.ui("版本说明"))
+    add(body, "p", ts.ui("本册供个人对照阅读。正文依两种底本的顺序分组，原文在前，译文在后。"
+                         "同一组内的段落可有分合，单语附文保留原貌。"))
     if ts.locations:
-        add(body, "p", "原书注解以“原”标示，译本注释以“译”标示。点按注号可查阅本章注释，点按回箭头返回原处。")
+        add(body, "p", ts.ui("原书注解以“原”标示，译本注释以“译”标示。点按注号可查阅本章注释，点按回箭头返回原处。"))
     for paragraph in ts.plan["metadata"].get("edition_note", "").splitlines():
         if paragraph.strip():
             add(body, "p", paragraph.strip())
     item = add(toc, "li", cls="extra-item")
-    add(item, "a", "版本说明", href="edition.xhtml")
+    add(item, "a", ts.ui("版本说明"), href="edition.xhtml")
     if refs:
-        add(body, "h2", "底本资料")
+        add(body, "h2", ts.ui("底本资料"))
         links = add(body, "ol", cls="note-index")
         nested = add(item, "ol", cls="references")
         for spec, href in refs:
             for container in (links, nested):
                 add(add(container, "li"), "a", spec["title"], href=href)
-    _footer(body, [("扉页", "title.xhtml"), ("目录", "nav.xhtml")])
+    _footer(body, [(ts.ui("扉页"), "title.xhtml"), (ts.ui("目录"), "nav.xhtml")])
 
 
 def publish(edition: Edition, plan: dict, output: Path, *, cover: Path | None = None,
@@ -186,7 +190,8 @@ def publish(edition: Edition, plan: dict, output: Path, *, cover: Path | None = 
     _back(ts, toc, index)
     report = ts.finish()
     report["accepted_suggestions"] = accepted
-    report["counts"].update(chapters=len(plan["chapters"]), documents=len(ts.package.pages))
+    report["restored_references"] = plan.get("restored_references", [])
+    report["counts"].update(chapters=len(reading_chapters(plan)), documents=len(ts.package.pages))
     report["inputs"] = edition.hashes
     report["alignment_coverage_before_layout"] = {
         key: book.coverage for key, book in zip(SIDES, edition.books)

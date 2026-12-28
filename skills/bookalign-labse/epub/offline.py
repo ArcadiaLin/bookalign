@@ -12,7 +12,7 @@ from pathlib import Path
 from lxml import etree
 
 from epub.package import LANG, Package, add
-from epub.structure import EPUB
+from epub.structure import EPUB, ui_text
 
 
 def _fragment(package: Package, name: str):
@@ -47,13 +47,14 @@ def render_html(package: Package, metadata: dict, language: str) -> str:
             landing.append(fragment)
             entry = fragment.find(".//a")
             entry.set("href", "#ch01")
-            entry.text = "开始阅读　→"
-            add(entry.getparent(), "a", "版本说明", href="#edition", cls="imprint")
+            entry.text = ui_text(language, "开始阅读　→")
+            add(entry.getparent(), "a", ui_text(language, "版本说明"), href="#edition", cls="imprint")
         elif page.linear and name != "nav.xhtml":
             main.append(fragment)
         else:
             library.append(fragment)
     bar = Path(__file__).with_name("reader_template.html").read_text(encoding="utf-8")
+    bar = ui_text(language, bar)
     typography = package.assets["reading.css"][1].decode("utf-8")
     body = "".join(etree.tostring(node, method="html", encoding="unicode") for node in (main, library))
     # Insert publication data last. A book string cannot become a template directive.

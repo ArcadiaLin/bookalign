@@ -106,7 +106,7 @@ def extract_segments(
             boundaries=_build_span_boundaries(trimmed_spans),
         )
         has_jump_markup = bool(paragraph_jumps)
-        is_note_like = _is_note_like_block(elem)
+        is_note_like = paratext_kind == 'note_body' or _is_note_like_block(elem)
 
         paragraphs = segments if splitter is None else paragraphs_out
         if paragraphs is not None:
@@ -191,11 +191,20 @@ def _segment_extraction_decision(
     return True, 'retain', paratext_kind, filter_reason
 
 
+def note_container(element):
+    """Only explicit note containers own their descendants. A callout does not own its paragraph."""
+    for parent in (element, *element.iterancestors()):
+        if (parent.get('role') in ('doc-footnote', 'doc-endnote') or
+                {'footnote', 'endnote'}.intersection(parent.get('{http://www.idpf.org/2007/ops}type', '').split())):
+            return parent
+    return None
+
+
 def _classify_paratext_kind(element, text: str, config: TagFilterConfig) -> tuple[str, str]:
     classes = set(element.get('class', '').split())
     element_id = element.get('id', '')
 
-    if _element_has_note_traits(element):
+    if _element_has_note_traits(element) or note_container(element) is not None:
         return 'note_body', 'note_block'
 
     if classes & {'toc', 'contents'}:

@@ -8,7 +8,7 @@ from pathlib import Path
 from zipfile import BadZipFile
 
 from bookalign.edition_review import review_structure
-from bookalign.editorial import draft_plan, load_edition, validate_plan
+from bookalign.editorial import draft_plan, load_edition, reading_chapters, validate_plan
 from bookalign.output_paths import check_outputs
 from bookalign.review import add_decision_options, decision_session
 
@@ -28,6 +28,8 @@ def main():
         command.add_argument("target", type=Path)
         command.add_argument("alignment", type=Path)
         command.add_argument("--output", "-o", type=Path, required=True)
+    plan.add_argument("--restore-printed-notes", action="store_true",
+                      help="Restore an isolated printed note only from a unique matching word and ruby reading")
     add_decision_options(plan, payload="anonymous structural features")
     plan.set_defaults(html=None, max_requests=2)
     build.add_argument("--plan", type=Path, required=True)
@@ -41,19 +43,22 @@ def main():
             check_outputs([*inputs, args.env_file], [args.output],
                           directories=[args.cache_dir or args.output.parent / "decision-cache"])
             session = decision_session(parser, args)
-            edition = load_edition(*inputs)
+            edition = load_edition(*inputs, restore_printed_notes=args.restore_printed_notes)
             draft = draft_plan(edition)
             validate_plan(edition, draft)
             review = review_structure(edition, draft, session)
             _save(args.output, {**draft, "review": review})
-            summary = {"chapters": len(draft["chapters"]), "notes": [len(v.notes) for v in edition.books],
+            summary = {"chapters": len(reading_chapters(draft)), "notes": [len(v.notes) for v in edition.books],
+                       "restored_references": len(draft["restored_references"]),
                        "review": review["counts"], "usage": review["usage"]}
         else:
             from bookalign.epub.publication import publish
 
             check_outputs([*inputs, args.plan, args.cover], [args.output, args.report, args.html])
-            edition = load_edition(*inputs)
             selected = json.loads(args.plan.read_text(encoding="utf-8-sig"))
+            if not isinstance(selected, dict):
+                raise ValueError("Expected a reading plan object")
+            edition = load_edition(*inputs, restore_printed_notes=bool(selected.get("restored_references")))
             report = publish(edition, selected, args.output, cover=args.cover, html=args.html)
             _save(args.report, report)
             summary = report["counts"]

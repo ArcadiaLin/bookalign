@@ -11,6 +11,7 @@ body {
   text-align: justify;
   text-justify: inter-ideograph;
 }
+:lang(zh-Hant), :lang(zh-TW) { font-family: "Songti TC", "Noto Serif CJK TC", "Source Han Serif TC", PMingLiU, STSong, SimSun, serif; }
 :lang(ja) { font-family: "Yu Mincho", YuMincho, "Hiragino Mincho ProN", "Noto Serif CJK JP", serif; }
 h1, h2, p, ol, li, div { padding: 0; margin: 0; }
 h1, h2 { font-weight: 500; line-height: 1.55; text-align: center; }
@@ -53,6 +54,9 @@ ol { list-style: none; }
 .parallel .pause, .parallel .source .pause, .supplement > .signature, .reference > p { text-indent: 0; }
 .inset { margin-left: 1.5em; margin-right: 1em; font-size: .94em; }
 .inset p, .inset .source p { text-indent: 0; }
+.parallel.subheading { text-align: center; margin-top: 2em; page-break-after: avoid; }
+.parallel.subheading p, .parallel.subheading .source p { text-indent: 0; font-weight: 600; letter-spacing: .1em; }
+.cursive { font-family: "Kaiti TC", KaiTi, STKaiti, serif; }
 .signature { margin: .55em 0; text-align: right; }
 .pause { letter-spacing: .15em; text-align: center; }
 .spaced { margin-top: .65em; }

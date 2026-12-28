@@ -135,7 +135,11 @@ python SKILL/scripts/inspect_review.py draft/alignment.json proof.json --below-a
 
 ## Typeset a reading edition
 
-Use the original EPUBs and a native alignment JSON with verified paragraph locations. This optional reflowable edition supports one document per chapter on each side. It projects sentence pairs onto full paragraphs. Explicit note targets and unique printed star labels become chapter footnotes with backlinks. Other unpaired documents remain available as appendices or source materials.
+Check both jobs flagged `review_continuation` in a paragraph plan. Read the last paragraph before the proposed split, the first one after it and the next chapter title. Keep the original document coordinates and separate job IDs. If a draft pairs the next chapter with the continuation, repair the slice plan and realign first. The reading plan marks the following part with `continues_previous`. Both parts share one heading and one note page.
+
+If an isolated printed note has no callout, `edition.py plan --restore-printed-notes` can check for a unique word with the same ruby reading between consecutive neighbors. Verify the coordinates in `restored_references` before building. Ambiguous matches remain errors. This option leaves the input EPUBs unchanged.
+
+Use the original EPUBs and a native alignment JSON with verified paragraph locations. The reading edition projects sentence pairs onto full paragraphs. Adjacent documents on one side may share one chapter on the other. Explicit note targets and unique printed star labels become chapter footnotes with backlinks. Other unpaired documents remain available as appendices or source materials.
 
 ```sh
 python edition.py plan original.epub translation.epub draft/alignment.json --output edition.json

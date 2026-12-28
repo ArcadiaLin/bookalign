@@ -27,7 +27,11 @@ CLI 可以自动选章、使用计划或重建已有对齐。Skill 构建脚本�
 
 [章节匹配](bookalign/chapters.py) 用动态规划在两列有序文档中选择配对或跳过。代价考虑单元数量、书中相对位置、标题序号和附文特征。`structured` 是 CLI 默认。`raw` 保留更少的结构约束。Skill 的旧 `service.suggest_chapter_matches` 继续提供原有权重的建议，制作计划用两端共享的 `plan.py`。
 
-`chapter_id` 在一份抽取内唯一。它可以用来找记录，无法证明两版章节语义相同。前言、译者序、合章和拆章容易导致整体偏移。检查 `unmatched`、`possible_paratext`、`uneven_paragraph_counts` 和第一处正文开头。确认分章后编辑 `jobs`。
+`chapter_id` 在一份抽取内唯一。它可以用来找记录，无法证明两版章节语义相同。前言、译者序、合章和拆章容易导致整体偏移。检查 `unmatched`、`possible_paratext`、`uneven_paragraph_counts`、`review_continuation` 和第一处正文开头。确认分章后编辑 `jobs`。
+
+结构化选章会读取文档标题和开头独立章题。两书都出现且各自唯一、前后连续、顺序一致的章号可限制错配。段落计划遇到一侧多出一份无章号的文档时，尝试用长度路径找切点，要求接缝两侧各有一个邻近的双向词汇匹配。切片仍用原始文档、段号和独立 `job_id`，详见[跨文件章节](docs/reading-edition.md#跨文件章节)。
+
+带明确脚注或尾注语义的容器内，子段落随注释保留。引用注号的正文仍可参与对齐。已有对齐稿保留原坐标。重新抽取后应复核旧切片与选段数量。
 
 - 任务使用唯一的 `job_id`。两侧各指定一章和可选的段落区间。段号从 0 开始，两端均包含。对齐范围必须按书中顺序前进。
 - 一侧有意保留的内容可以独立成任务，记录 `retain_reason`。`--keep-unmatched` 将未配对章节显式保留。`unmatched` 列表提供编辑提示，执行以 `jobs` 为准。

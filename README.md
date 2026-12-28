@@ -46,7 +46,7 @@ uv run --locked bookalign books/source.epub books/target.epub out/draft.epub --s
 uv run --locked python -m bookalign.plan books/source.epub books/target.epub --source-lang ja --target-lang zh --output out/slices.json --extract-dir out/extracts
 ```
 
-先看 `unmatched` 和带 `flags` 的任务。根据两侧开头和标题核对 `jobs`。同一章可以分成多个连续区间，`start_para` 和 `end_para` 从 0 开始，两端都包含。译者序等单边内容可单列为一个任务，例如 `{"job_id":"preface","granularity":"paragraph","target":{"chapter_id":"实际章节ID"},"retain_reason":"译者序"}`。确认所有未匹配章节都应原样保留时，可在**生成新计划**时加 `--keep-unmatched`。
+先看 `unmatched` 和带 `flags` 的任务。`review_continuation` 表示一章可能跨两个文件，先核对前一份的末段、后一份的首段和下一章标题。根据两侧正文核对 `jobs`。同一章可以分成多个连续区间，`start_para` 和 `end_para` 从 0 开始，两端都包含。译者序等单边内容可单列为一个任务，例如 `{"job_id":"preface","granularity":"paragraph","target":{"chapter_id":"实际章节ID"},"retain_reason":"译者序"}`。确认所有未匹配章节都应原样保留时，可在**生成新计划**时加 `--keep-unmatched`。
 
 ```sh
 uv run --locked bookalign books/source.epub books/target.epub out/planned.epub --source-lang ja --target-lang zh --slice-plan-json out/slices.json --aligner length-rules --alignment-json-output out/planned.json --report-json out/planned-checks.json
@@ -89,7 +89,7 @@ uv run --locked python -m benchmarks.proofread_eval --output out/proofread-demo
 
 ## 把已有对齐稿整理成书
 
-如果正文每章各占一个文档，可以用两本原书和已有的 BookAlign JSON 生成阅读版。它按原书位置还原被分开的段落，合并对应的章题与分节，给两套注释建立章内往返链接。解说、译后记、年谱和版本资料可以分开编排。
+可以用两本原书和已有的 BookAlign JSON 生成阅读版。若一侧的一章拆成了相邻文档，先在切片计划里配对，再把这些切片排成同一章。它按原书位置还原被分开的段落，合并对应的章题与分节，给两套注释建立章内往返链接。解说、译后记、年谱和版本资料可以分开编排。
 
 ```sh
 uv run --locked python -m bookalign.edition plan books/source.epub books/target.epub out/alignment.json --output out/edition.json
