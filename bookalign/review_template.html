@@ -1,0 +1,508 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; object-src 'none'">
+<title>双语校对 · BookAlign</title>
+<style>
+:root {
+  color-scheme: light;
+  --ink:#232f31; --subtle:#596763; --line:#dedfd7; --base:#f6f5ef; --paper:#fffef9;
+  --dark:#154f47; --soft:#e8f0e9; --warm:#a14b2d; --sand:#f9ecdf;
+  --serif:Georgia,"Source Han Serif SC","Songti SC","Yu Mincho","SimSun",serif;
+  --sans:"Segoe UI","Microsoft YaHei UI","PingFang SC",sans-serif;
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--base);color:var(--ink);font:14px/1.55 var(--sans)}
+button,input,select{font:inherit;color:inherit}
+button,select,.button{cursor:pointer;background:var(--paper);border:1px solid #cfd5cb;border-radius:7px;padding:8px 14px;line-height:1.4}
+button:disabled,.button:disabled{opacity:.4;cursor:default}
+button:hover:enabled,.button:hover,select:hover{background:var(--soft);border-color:#a6b9af}
+button:focus-visible,select:focus-visible,input:focus-visible,.button:focus-within{outline:3px solid #bb8c42;outline-offset:2px}
+button.primary{background:var(--dark);border-color:var(--dark);color:white;font-weight:600}
+button.primary:enabled:hover{background:#0e3935}
+button.plain,.plain{background:transparent;border-color:transparent}
+button svg,.button svg{width:16px;height:16px;vertical-align:-3px;margin-right:5px}
+button.icon{padding:7px 9px}
+button.icon svg{margin:0}
+[hidden]{display:none!important}
+h1,h2,p{margin:0}
+header{height:70px;display:flex;align-items:center;justify-content:space-between;background:var(--paper);border-bottom:1px solid var(--line);padding:0 30px}
+.brand,.tools,.switches,.reading,.row,.foot,.navigation,.line,.summary{display:flex;align-items:center;gap:10px}
+.brand{color:var(--dark);font:600 25px/1 var(--serif);letter-spacing:-1px}
+.brand svg{width:33px}
+.brand span{font:500 14px var(--sans);color:var(--subtle);letter-spacing:2px;padding-left:17px;margin-left:8px;border-left:1px solid #c8cec5}
+.tools .button{position:relative;overflow:hidden}
+.tools input{position:absolute;inset:0;opacity:0;width:100%;cursor:pointer}
+.layout{display:grid;grid-template-columns:276px 1fr;height:calc(100dvh - 70px)}
+aside{display:flex;flex-direction:column;min-height:0;background:#efefe7;border-right:1px solid var(--line)}
+.summary{justify-content:space-between;align-items:baseline;padding:24px 20px 12px}
+h2{font-size:16px;letter-spacing:.8px}
+#progress{color:var(--dark);font:600 14px var(--sans);font-variant-numeric:tabular-nums}
+progress{display:block;width:calc(100% - 40px);height:4px;margin:0 20px;border:none;appearance:none;color:var(--dark)}
+progress::-webkit-progress-bar{background:#d9dfd5;border-radius:2px}
+progress::-webkit-progress-value{background:var(--dark);border-radius:2px}
+.switches{gap:4px;margin:16px 15px 8px}
+.switches button{flex:1;color:var(--subtle);background:none;border:0;padding:6px 4px;font-size:13px}
+.switches button[aria-pressed=true]{background:#dae5da;color:#164c43;font-weight:600}
+#list{padding:3px 12px 16px;overflow-y:auto}
+#list button{display:block;width:100%;background:none;border:0;text-align:left;padding:14px 13px;margin:4px 0;min-width:0}
+#list button:hover{background:#e5e7dd}
+#list button[aria-current=true]{background:var(--paper);box-shadow:inset 3px 0 var(--dark),0 1px 4px #21362a0c}
+#list small{display:block;margin-top:5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;color:#53625d;font-size:13px}
+#list .line{justify-content:space-between;font-size:12px;font-variant-numeric:tabular-nums}
+#list .line strong{font-weight:600}
+.signal{color:var(--warm)}
+.ok{color:var(--dark)}
+.muted{color:var(--subtle)}
+.aside-note{font-size:12px;color:var(--subtle);line-height:1.8;margin-top:auto;padding:16px 22px;border-top:1px solid var(--line)}
+main{min-width:0;display:flex;flex-direction:column;position:relative;overflow:hidden}
+#scroll{overflow-y:auto;flex:1;padding:28px clamp(20px,4vw,62px) 46px}
+#reader,.foot{max-width:1100px;margin:0 auto}
+.navigation,.reading,.foot{justify-content:space-between;flex-wrap:wrap}
+.navigation{margin-bottom:19px}
+#place{font-weight:500;color:var(--subtle);font-size:13px}
+h1{font:600 clamp(22px,2vw,30px)/1.45 var(--serif);letter-spacing:.03em;color:#223632}
+#sub{color:var(--subtle);font-size:13px;margin-top:7px}
+.reading{margin:23px 0 13px}
+select{max-width:100%;padding-right:22px}
+.tag{border-radius:4px;padding:4px 10px;background:var(--sand);color:var(--warm);font-size:13px}
+.tag.ok{background:#dcece2;color:var(--dark)}
+#manual[aria-pressed=true]{background:var(--soft);border-color:var(--dark);color:var(--dark)}
+#editbox{margin:0 0 15px;display:grid;gap:7px;font-size:13px;color:var(--subtle)}
+#editbox input{border:1px solid #a5b9af;background:var(--paper);border-radius:5px;padding:9px;font:14px/1.4 Consolas,monospace;color:var(--ink);width:100%}
+#table{background:var(--paper);border:1px solid var(--line);border-radius:9px;overflow:hidden;box-shadow:0 3px 12px #18332304}
+.row{display:grid;grid-template-columns:1fr 1fr;gap:0;align-items:stretch;position:relative}
+.row+.row{border-top:1px solid #e5e6df}
+.cell{min-width:0;padding:16px 23px}
+.cell+.cell{border-left:1px solid #e1e5dc}
+#heading{background:#e9ede5;color:var(--dark);font-size:13px;font-weight:600;letter-spacing:.5px}
+#heading .cell{padding:12px 24px}
+#heading span{font-weight:400;margin-left:10px;color:var(--subtle)}
+.cell p{font:17px/1.85 var(--serif);white-space:pre-wrap;overflow-wrap:anywhere;display:flex;gap:13px}
+.cell p+p{margin-top:10px}
+.cell p small{font:12px/2.6 var(--sans);flex:0 0 25px;color:#75877c;font-variant-numeric:tabular-nums;user-select:none}
+.cell.empty{background:repeating-linear-gradient(135deg,#f6f5ee,#f6f5ee 5px,#faf9f3 5px,#faf9f3 10px);color:#7a7266;display:flex;align-items:center;justify-content:center;font-size:13px}
+.row.changed .cell:first-child{box-shadow:inset 3px 0 #c67c52}
+#rows button{position:absolute;z-index:1;text-align:center;left:50%;transform:translate(-50%,-50%);top:50%;padding:0;width:24px;height:24px;font-size:15px;border-radius:50%;color:var(--dark)}
+#rows button.join{top:100%;z-index:2}
+#rows button.split{background:#f4eee5;color:var(--warm)}
+#footer{background:var(--paper);border-top:1px solid var(--line);padding:15px clamp(20px,4vw,62px)}
+.foot .muted{font-size:13px}
+#notice{position:fixed;bottom:88px;left:50%;transform:translateX(-50%);background:#223c36;color:white;padding:11px 20px;border-radius:6px;z-index:5}
+#clear{text-align:center;margin:15vh auto;max-width:32em;padding:24px 12px}
+#clear p{margin-top:12px}
+#clear svg{width:58px;color:var(--dark);margin-bottom:17px}
+#list>p{margin:16px;color:var(--subtle)}
+@media(max-width:860px){
+  header{padding:0 16px;height:62px}
+  .brand span{display:none}
+  .layout{height:calc(100dvh - 62px);grid-template-columns:210px 1fr}
+  .cell{padding:13px 17px}.cell p{display:block;font-size:16px}.cell p small{margin-right:8px}
+  .foot .muted{display:none}
+  #heading .cell{padding:10px 16px}
+  .tools{gap:6px}
+}
+@media(max-width:660px){
+  header{padding:0 12px}
+  .brand{font-size:20px;gap:5px}
+  .brand svg{width:25px}
+  header button,header .button{font-size:13px;padding:7px 9px}
+  header .tools svg{display:none}
+  .layout{display:flex;flex-direction:column}
+  aside{min-height:auto;border:0;border-bottom:1px solid var(--line)}
+  .summary{padding:8px 14px}
+  .summary h2{font-size:14px}
+  .switches,progress,.aside-note,#list small{display:none}
+  #list{display:flex;overflow-x:auto;gap:7px;padding:0 10px 5px}
+  #list button{min-width:fit-content;margin:0 0 4px;padding:7px 10px}
+  #list button[aria-current=true]{box-shadow:inset 0 -2px var(--dark)}
+  main{flex:1}
+  #scroll{padding:16px 12px 30px}
+  .navigation{margin-bottom:12px}
+  .cell{padding:11px 12px}
+  .cell p{font-size:15px;line-height:1.7}
+  .cell p small{font-size:10px;line-height:1}
+  .reading{margin:18px 0 12px;gap:8px}
+  .reading .line{gap:6px}
+  .reading select,.reading button{font-size:13px;padding:7px 8px}
+  #heading span{display:none}
+  #footer{padding:10px 12px}
+  .foot{gap:6px}
+  .foot .tools{margin-left:auto}
+  .foot button{padding:8px 10px;font-size:13px}
+}
+</style>
+</head>
+<body>
+<header>
+  <div class="brand">
+    <svg viewBox="0 0 36 32" fill="none" aria-hidden="true">
+      <path d="M2 4c7-2 12 0 15 3v22c-4-3-8-5-15-3z" fill="currentColor"/>
+      <path d="M34 4c-7-2-12 0-15 3v22c4-3 8-5 15-3z" fill="#70a294"/>
+      <path d="M6 10c3-.5 6 0 8 2M6 15c3-.5 6 0 8 2M22 12c2-2 5-2.5 8-2m-8 7c2-2 5-2.5 8-2" stroke="#fffef9" stroke-width="1.25"/>
+    </svg>
+    BookAlign<span>双语校对</span>
+  </div>
+  <div class="tools">
+    <label class="button plain" id="filelabel">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M3 7v13h18V7M7 8l5-5 5 5M12 3v12"/></svg>导入补丁<input id="file" type="file" accept=".json,application/json">
+    </label>
+    <button id="export" class="primary" disabled>
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M4 15v5h16v-5M7 10l5 5 5-5M12 15V3"/></svg>导出补丁
+    </button>
+  </div>
+</header>
+<div class="layout">
+  <aside>
+    <div class="summary"><h2>校对清单</h2><span id="progress"></span></div>
+    <progress id="bar" value="0" max="1" aria-label="已确认进度"></progress>
+    <nav class="switches" aria-label="筛选窗口">
+      <button data-filter="all" aria-pressed="true">全部</button>
+      <button data-filter="open" aria-pressed="false">待确认</button>
+      <button data-filter="done" aria-pressed="false">已确认</button>
+    </nav>
+    <nav id="list" aria-label="校对窗口"></nav>
+    <p class="aside-note">仅在本地校对。关闭前请导出补丁，下次将补丁拖入此页即可继续。</p>
+  </aside>
+  <main>
+    <div id="scroll">
+      <div id="clear" hidden>
+        <svg viewBox="0 0 50 50" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="25" cy="25" r="21"/><path d="m15 26 7 7 14-16"/></svg>
+        <h1 id="cleartitle"></h1><p id="cleartext" class="muted"></p>
+      </div>
+      <section id="reader">
+        <div class="navigation">
+          <span id="place"></span>
+          <div class="line">
+            <button class="icon" id="prev" title="上一处（←）" aria-label="上一处"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m15 5-7 7 7 7"/></svg></button>
+            <button class="icon" id="next" title="下一处（→）" aria-label="下一处"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7"><path d="m9 5 7 7-7 7"/></svg></button>
+          </div>
+        </div>
+        <h1 id="title"></h1>
+        <p id="sub"></p>
+        <div class="reading">
+          <div class="line">
+            <select id="paths" aria-label="查看对齐方案"></select>
+            <button id="manual" aria-pressed="false">手工调整</button>
+          </div>
+          <span class="tag" id="status"></span>
+        </div>
+        <div id="editbox" hidden>
+          <label for="path">点行间的 ＋ 合并，点行内的 − 拆开。也可直接编辑段数，例如 2:1 表示两段原文对应一段译文。</label>
+          <input id="path" autocomplete="off" spellcheck="false">
+          <span class="signal" id="error" role="alert"></span>
+        </div>
+        <div id="table">
+          <div class="row" id="heading">
+            <div class="cell" id="src"></div>
+            <div class="cell" id="tgt"></div>
+          </div>
+          <div id="rows"></div>
+        </div>
+      </section>
+    </div>
+    <div id="footer">
+      <div class="foot">
+        <div class="line">
+          <button class="plain" id="undo" disabled title="撤销最后一次确认或导入（Ctrl+Z）">↶ 撤销</button>
+          <span class="muted" id="hint"></span>
+        </div>
+        <div class="tools" id="actions">
+          <button id="keep">保留原方案</button>
+          <button id="apply" class="primary">确认当前方案</button>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+<div id="notice" role="status" hidden></div>
+<script id="data" type="application/json">__REVIEW_DATA__</script>
+<script>
+__REVIEW_LOGIC__
+const data = JSON.parse(document.getElementById("data").textContent);
+const items = data.windows;
+const byId = new Map(items.map((w,i) => [w.id,i]));
+const $ = id => document.getElementById(id);
+const text = (tag,value,cls="") => {
+  const el = document.createElement(tag);
+  el.className = cls;
+  el.textContent = value;
+  return el;
+};
+const reasons = {one_sided:"单边段落",low_margin:"路径代价接近",split_merge:"拆分与合并",spot_check:"间隔抽检"};
+const waiting = {
+  local_only:"本地规则标记", cache_miss:"本地无缓存", budget:"预算已用完",
+  uncertain_choice:"选项把握不足", uncertain_window:"窗口边界存疑", no_links:"未找到对应",
+  missing_option:"候选不足", incompatible_links:"局部判断冲突", no_alternative:"缺少可选路径",
+  backend_error:"模型请求失败", backend_stopped:"远程请求已停止", oversized_window:"窗口过长",
+  cache_write_failed:"缓存写入失败",invalid_cache:"缓存无效"
+};
+const language = lang => ({en:"英语",zh:"中文",ja:"日语",fr:"法语",de:"德语",ko:"韩语"}[lang] || lang);
+const reason = w => w.reasons.map(k => reasons[k] || k).join(" · ");
+const label = i => String(i+1).padStart(2,"0");
+const done = i => decisions.has(items[i].id);
+const current = () => items[index];
+let index = 0, filter = "all", selected = "", manual = false, valid = false;
+let decisions = new Map(), history = [], dirty = false, timer;
+const toast = msg => {
+  $("notice").textContent = msg;
+  $("notice").hidden = false;
+  clearTimeout(timer);
+  timer = setTimeout(() => $("notice").hidden = true, 3000);
+};
+
+function visible() {
+  return items.map((w,i)=>i).filter(i => filter==="all" || (filter==="done")===done(i));
+}
+
+function sidebar() {
+  $("progress").textContent = decisions.size+" / "+items.length+" 已确认";
+  $("bar").max = Math.max(1,items.length);
+  $("bar").value = decisions.size;
+  $("filelabel").hidden = !items.length;
+  $("export").disabled = !decisions.size;
+  $("undo").disabled = !history.length;
+  document.querySelectorAll("[data-filter]").forEach(b=>b.setAttribute("aria-pressed",String(b.dataset.filter===filter)));
+  const list = $("list"), showing = visible();
+  list.replaceChildren();
+  showing.forEach(i=>{
+    const w=items[i], b=text("button","");
+    b.setAttribute("aria-current",String(i===index));
+    const status=done(i)?"✓ 已确认":w.status==="suggest"?"有建议":w.reasons.includes("spot_check")?"抽检":"待确认";
+    const desc = text("div","","line");
+    desc.append(text("strong",label(i)+"  /  第 "+(w.paragraph+1)+" 段"),text("span",status,done(i)?"ok":"signal"));
+    b.append(desc,text("small",(w.source[0]||w.target[0]||"").slice(0,90)));
+    b.onclick=()=>openWindow(i);
+    list.append(b);
+  });
+  if(!showing.length) list.append(text("p","此处暂无条目"));
+  list.querySelector("[aria-current=true]")?.scrollIntoView({block:"nearest",inline:"nearest"});
+}
+
+function cell(contents, start, size, prefix, lang) {
+  const node = text("div","",size?"cell":"cell empty");
+  if(!size) node.textContent = prefix==="S"?"仅译文":"仅原文";
+  for(let i=start;i<start+size;i++) {
+    const p=text("p","");
+    p.lang=lang;
+    p.append(text("small",prefix+(i+1)),text("span",contents[i]));
+    node.append(p);
+  }
+  return node;
+}
+
+function draw() {
+  const w=current();
+  let steps;
+  try {
+    steps=parse(w,selected);
+    valid=true;
+    $("error").textContent="";
+  } catch(e) {
+    $("error").textContent=e.message;
+    valid=false;
+    $("apply").disabled=true;
+    $("hint").textContent="请先补齐两侧段落";
+    $("rows").replaceChildren();
+    return;
+  }
+  let l=0,r=0;
+  const old=new Set(parse(w,w.candidates[0]).map(([a,b])=>{
+    const key=[l,r,a,b].join(",");
+    l+=a; r+=b;
+    return key;
+  }));
+  l=r=0;
+  $("apply").disabled=false;
+  $("rows").replaceChildren();
+  steps.forEach(([a,b],i)=>{
+    const different = !old.has([l,r,a,b].join(","));
+    const row=text("div","",different?"row changed":"row");
+    row.append(cell(w.source,l,a,"S",data.source_lang),cell(w.target,r,b,"T",data.target_lang));
+    if(manual) {
+      const edit = (css,symbol,explain,count,parts) => {
+        const btn=text("button",symbol,css);
+        btn.title=explain;
+        btn.setAttribute("aria-label",explain);
+        btn.onclick=()=>{
+          steps.splice(i,count,...parts);
+          selected=$("path").value=encode(steps);
+          draw();
+        };
+        row.append(btn);
+      };
+      if(a+b>1) edit("split","−","拆开第 "+(i+1)+" 行",1,[
+        ...Array.from({length:a},()=>[1,0]), ...Array.from({length:b},()=>[0,1])]);
+      if(i+1<steps.length) {
+        const [x,y]=steps[i+1];
+        edit("join","+","合并第 "+(i+1)+" 行与下一行",2,[[a+x,b+y]]);
+      }
+    }
+    $("rows").append(row);
+    l+=a; r+=b;
+  });
+  const changed = encode(steps)!==w.candidates[0];
+  $("hint").textContent = changed ? "橙线标出改动行" : "左右方向键切换位置";
+  $("keep").disabled = !changed && valid;
+  $("apply").textContent = done(index)?"更新确认":"确认当前方案";
+}
+
+function showPath(path, editing=false) {
+  selected=path;
+  manual=editing;
+  $("manual").setAttribute("aria-pressed",String(manual));
+  $("manual").textContent=manual?"退出调整":"手工调整";
+  $("editbox").hidden=!manual;
+  $("path").value=path;
+  const select=$("paths");
+  select.replaceChildren();
+  const options=new Map([[current().candidates[0],"原方案"]]);
+  if(current().status==="suggest") options.set(current().suggested_path,"模型建议");
+  current().candidates.slice(1).forEach((p,i)=>{
+    if(!options.has(p)) options.set(p,"候选 "+(i+2));
+  });
+  if(!options.has(path)) options.set(path,"手工方案");
+  for(const [p,title] of options) select.add(new Option(title,p));
+  select.value=path;
+  select.disabled=manual;
+  draw();
+}
+
+function openWindow(i) {
+  index=i;
+  sidebar();
+  const w=current();
+  $("reader").hidden=!w;
+  $("clear").hidden=!!w;
+  $("actions").hidden=!w;
+  $("hint").textContent="";
+  $("scroll").scrollTop=0;
+  if(!w) {
+    $("cleartitle").textContent=!items.length?"没有待查窗口":filter==="open"?"已完成本轮校对":"还没有确认记录";
+    $("cleartext").textContent=!items.length?"本次规则和抽样未选中可复核的范围。已锁定 "+data.locked_pairs+" 行。":
+      filter==="open"?"请导出补丁，保存本轮校对结果。":"切换到「全部」查看待校对的段落。";
+    return;
+  }
+  const order=visible(), n=order.indexOf(i);
+  $("prev").disabled=n<=0;
+  $("next").disabled=n===order.length-1;
+  $("place").textContent="窗口 "+label(i)+" / "+items.length+"　·　"+(w.side==="target"?"译文":"原文")+" · 文档 "+(w.spine+1)+" · 第 "+(w.paragraph+1)+" 段起";
+  $("title").textContent=reason(w);
+  const probability = w.valid_probability===undefined ? "" :
+    "　窗口判断 "+Math.round(100*w.valid_probability)+"% · 最低选项 "+Math.round(100*w.weakest_choice)+"%";
+  $("sub").textContent=(w.reasons.includes("spot_check")?"核对两侧意思是否对应，留意等长错位。":
+    "检查相邻行，确认是否存在增译、删节或拆合。")+probability;
+  $("status").className=done(i)?"tag ok":"tag";
+  $("status").textContent=done(i)?"已确认":w.status==="suggest"?"模型建议改动":
+    w.status==="agree"?"模型同意原方案":(waiting[w.reason]||"待确认");
+  $("src").replaceChildren("原文 · "+language(data.source_lang),text("span",w.source.length+" 段"));
+  $("tgt").replaceChildren("译文 · "+language(data.target_lang),text("span",w.target.length+" 段"));
+  showPath(decisions.get(w.id)||w.candidates[0]);
+}
+
+function move(direction) {
+  const v=visible(), next=v[v.indexOf(index)+direction];
+  if(next!==undefined) openWindow(next);
+}
+
+function saveHistory() {
+  history.push({index,decisions:new Map(decisions)});
+  if(history.length>100) history.shift();
+  dirty=true;
+}
+
+function confirmPath(path) {
+  const w=current();
+  if(!w) return;
+  const normalized=encode(parse(w,path));
+  saveHistory();
+  decisions.set(w.id,normalized);
+  const v=visible();
+  const next=v.find(i=>i>index&&!done(i)) ?? v.find(i=>!done(i));
+  openWindow(next ?? (v.includes(index)?index:(v[0]??-1)));
+  toast(decisions.size===items.length?"全部已确认，请导出补丁":"已确认窗口 "+label(byId.get(w.id)));
+}
+
+function undo() {
+  if(!history.length) return;
+  const last=history.pop();
+  decisions=last.decisions;
+  dirty=true;
+  filter="all";
+  openWindow(last.index<0?0:last.index);
+  toast("已撤销上一次操作");
+}
+
+$("paths").onchange=e=>showPath(e.target.value);
+$("path").oninput=e=>{selected=e.target.value;draw()};
+$("manual").onclick=()=>{
+  if(manual&&!valid) return showPath(decisions.get(current().id)||current().candidates[0]);
+  showPath(encode(parse(current(),selected)),!manual);
+};
+$("prev").onclick=()=>move(-1);
+$("next").onclick=()=>move(1);
+$("undo").onclick=undo;
+$("keep").onclick=()=>confirmPath(current().candidates[0]);
+$("apply").onclick=()=>confirmPath(selected);
+document.querySelectorAll("[data-filter]").forEach(btn=>btn.onclick=()=>{
+  filter=btn.dataset.filter;
+  const v=visible();
+  openWindow(v.includes(index)?index:v[0]??-1);
+});
+document.addEventListener("keydown",e=>{
+  if(e.target.matches("input,select")||e.altKey||e.metaKey) return;
+  if(e.ctrlKey&&e.key.toLowerCase()==="z"){e.preventDefault();undo();return}
+  if(!current()||e.ctrlKey) return;
+  if(e.key==="ArrowLeft") move(-1);
+  if(e.key==="ArrowRight") move(1);
+  if(e.key==="Escape") openWindow(index);
+});
+
+$("export").onclick=()=>{
+  if(!decisions.size) return;
+  const file=new Blob([JSON.stringify(makePatch(data,decisions),null,2)],{type:"application/json"});
+  const link=document.createElement("a");
+  link.href=URL.createObjectURL(file);
+  link.download="bookalign-"+data.alignment_sha256.slice(0,8)+".json";
+  link.click();
+  setTimeout(()=>URL.revokeObjectURL(link.href),1000);
+  dirty=false;
+  toast("已请求下载 "+decisions.size+" 处确认记录，请检查下载目录");
+};
+
+async function importPatch(file) {
+  if(!file) return;
+  try {
+    const incoming=JSON.parse(await file.text());
+    const changes=readPatch(data,incoming);
+    saveHistory();
+    decisions=changes;
+    dirty=false;
+    filter="all";
+    openWindow(Math.max(0,items.findIndex((w,i)=>!done(i))));
+    toast("已导入 "+decisions.size+" 处记录，可撤销");
+  } catch {
+    toast("无法导入，请检查补丁内容和原始文件版本");
+  }
+}
+$("file").onchange=e=>{
+  importPatch(e.target.files[0]);
+  e.target.value="";
+};
+document.addEventListener("dragover", e=>{
+  if(e.dataTransfer.types.includes("Files")) e.preventDefault();
+});
+document.addEventListener("drop", e=>{
+  e.preventDefault();
+  if(e.dataTransfer.files.length===1) importPatch(e.dataTransfer.files[0]);
+  else toast("请拖入一份 JSON 校对补丁");
+});
+window.addEventListener("beforeunload",e=>{
+  if(dirty&&decisions.size){e.preventDefault();e.returnValue=""}
+});
+openWindow(items.length?0:-1);
+</script>
+</body>
+</html>

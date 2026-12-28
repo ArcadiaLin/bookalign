@@ -9,7 +9,7 @@ from pathlib import Path
 from models.types import AlignmentResult, AlignedPair, JumpFragment, Segment, TextSpan
 
 
-def save_alignment_result(alignment: AlignmentResult, path: str | Path) -> Path:
+def save_alignment_result(alignment: AlignmentResult, path: str | Path, *, overwrite: bool = True) -> Path:
     payload = {
         'source_lang': alignment.source_lang,
         'target_lang': alignment.target_lang,
@@ -22,10 +22,9 @@ def save_alignment_result(alignment: AlignmentResult, path: str | Path) -> Path:
     }
     output_path = Path(path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    output_path.write_text(
-        json.dumps(payload, ensure_ascii=False, indent=2),
-        encoding='utf-8',
-    )
+    text = json.dumps(payload, ensure_ascii=False, indent=2, allow_nan=False)
+    with output_path.open('w' if overwrite else 'x', encoding='utf-8') as stream:
+        stream.write(text)
     return output_path
 
 

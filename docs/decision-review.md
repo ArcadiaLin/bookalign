@@ -6,6 +6,23 @@
 uv run python -m bookalign.review out/alignment.json --output out/review.json
 ```
 
+## 本地校对与撤销
+
+先用 `uv run python -m benchmarks.demo` 生成四章原创日中小样。打开 `out/bookalign-demo/review.html`，第一处有一行原文没有翻译，译本稍后又加了一行。可以自己拆合，也可以把同目录下的 `example-edits.json` 拖到页面上查看示例答案。该示例来自手写标注，未调用 DM。可对照初稿 `draft.epub`、校订版 `reviewed.epub` 和检查结果 `checks.json`。重新演示请用 `--output` 指定另一个空目录。
+
+给自己的书生成页面时加上 `--html`。页面含所选片段，只需本地浏览器，无需启动服务。不要把 HTML 作为无正文报告分享。
+
+```sh
+uv run python -m bookalign.review out/alignment.json --output out/review.json --html out/review.html
+uv run python -m bookalign.corrections out/alignment.json out/edits.json --output out/reviewed.json
+uv run bookalign books/source.epub books/target.epub out/reviewed.epub --alignment-json-input out/reviewed.json
+```
+
+1. 从清单选择窗口，查看原方案、候选及可用的模型建议。左右方向键切换窗口。橙线标记与原方案不同的行。
+2. 点击「手工调整」，用行内减号拆开配对，行间加号合并相邻行。也可直接输入路径，例如 `1:1 1:0 1:1 0:1` 分别表示正常配对、仅原文、正常配对、仅译文。路径必须按顺序用完窗口内的两侧内容。
+3. 逐窗确认，或保留原方案。未确认的试改不会导出。用「撤销」回退最近的确认或导入操作。页面不使用持久化存储，关闭前请导出补丁，保存为命令中的 `out/edits.json` 或替换成实际下载路径。
+4. 运行第二条命令写出新对齐文件，再用第三条命令重建 EPUB。补丁绑定原始 JSON 的字节指纹和窗口位置。改过正文、换了版本、重复编辑或覆盖不完整都会被拒绝。确认过的配对记为 `locked`，后续生成清单会跳过。要撤销已应用的修改，从备份的原始对齐文件重新应用所需补丁即可。
+
 独立 Skill 可直接运行 `python skills/bookalign-labse/review.py` 并传入相同参数。环境变量中即使已有密钥，默认也不发请求。报告只含区间、路径、判断依据、概率、统计和输入指纹。原始对齐 JSON、抽取文件和可视化预览含正文，请留在本地。
 
 ## 哪些段落需要检查

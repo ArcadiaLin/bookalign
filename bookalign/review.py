@@ -148,6 +148,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("alignment", type=Path)
     parser.add_argument("--output", type=Path, required=True, help="Write a text-free JSON report")
+    parser.add_argument("--html", type=Path, help="Optional local two-column review page containing book text")
     parser.add_argument("--stride", type=int, default=32, help="Spot-check interval, or 0 to disable")
     parser.add_argument("--candidates", type=int, default=5)
     parser.add_argument("--mode", choices=("links", "paths"), default="links")
@@ -159,8 +160,9 @@ def main() -> None:
     parser.add_argument("--max-input-tokens", type=int, default=200_000)
     parser.add_argument("--max-usd", default="0.01")
     args = parser.parse_args()
-    if args.output.resolve() == args.alignment.resolve():
-        parser.error("Review output must not overwrite the alignment")
+    paths = [p.resolve() for p in (args.alignment, args.output, args.html) if p]
+    if len(set(paths)) != len(paths):
+        parser.error("Use distinct paths for alignment, review output and HTML")
     if args.dm == "jev" and not os.environ.get("TYPESAFE_API_KEY"):
         parser.error("Live Jev requires TYPESAFE_API_KEY")
     session = None
@@ -171,8 +173,9 @@ def main() -> None:
                 max_requests=args.max_requests, max_input_tokens=args.max_input_tokens, max_usd=args.max_usd,
             )
         identity = sha256(args.alignment.read_bytes()).hexdigest()
+        alignment = load_alignment_result(args.alignment)
         result = review(
-            load_alignment_result(args.alignment), session=session, mode=args.mode, threshold=args.threshold,
+            alignment, session=session, mode=args.mode, threshold=args.threshold,
             stride=args.stride, candidates=args.candidates,
         )
         result["alignment_sha256"] = identity
@@ -180,6 +183,10 @@ def main() -> None:
         parser.error(str(error))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(result, indent=2, allow_nan=False), encoding="utf-8")
+    if args.html:
+        from bookalign.review_html import write_review_html
+
+        write_review_html(alignment, result, args.html)
     print(json.dumps({key: result[key] for key in ("counts", "planned_requests", "planned_questions", "usage")}))
 
 
