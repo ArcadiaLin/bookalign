@@ -65,3 +65,32 @@ uv run python -m benchmarks.replay_examples --offset 13 --output out/legacy-shif
 - `--offset` 在 0 到 16 之间平移扰动位置，便于检查结果对位置的敏感程度。
 
 历史输出本身可能有错。该实验衡量对旧版排版的复现和对已知结构变化的恢复能力。开发集与留出集仍需按作品划分，独立标注语义关系。
+
+## 不上传也可以测复核上限
+
+```sh
+uv run python -m benchmarks.review_budget --suite benchmarks/mini.json --caps 0 1 3 5 6
+uv run python -m benchmarks.review_budget --example en --scenario shift --output out/en-curve.json
+uv run python -m benchmarks.review_budget --example ja --scenario shift --output out/ja-curve.json
+uv run python -m benchmarks.review_budget --example ja --scenario shift --offset 13 --shuffle-seed 42
+uv run python -m benchmarks.review_budget --suite benchmarks/mini.json --cache-dir out/decision-cache --caps 0 3 6
+```
+
+`oracle_reachable` 模式按实际复核顺序选窗。假设有正确选项就一定能选中，没有就保持原样。整章先固定一条最接近初始路径的参考答案，生成窗口和排序看不到答案。`--mode paths` 对比整条路径的可达性。`--shuffle-seed` 打乱同一批候选窗口以检查排序收益。`--max-bytes` 限制累积的请求 JSON 字节数，便于比较发送量。字节数不能换算成实际费用。
+
+指定 `--cache-dir` 即切换到 `cache_replay`。只有匹配到本地缓存、满足阈值的建议才参与内存中的模拟替换。缺少缓存时保留原路径。报告分别记录命中、修对、改错和最长漂移。两种模式都不发网络请求，也不写入对齐文件。
+
+### 2026-12-28 开发记录
+
+12 个合成案例共 56 段原文，按序配对、纯长度、长度加规则分别有 28、18、11 段错配。后者的 6 个窗口中，最多 5 条完整候选路径只能覆盖其中 2 段的正确答案，逐段选择可表达全部 11 段。关闭独立抽检会漏掉一处连续 6 段的等长错位。
+
+下表采用历史示例的 `shift` 测试和默认位置，列出**理想选择下剩余原文错配数**。实际可选窗口数按原文段数向下折算。此处只限制窗口数，未限制 Token 或费用。未调用 DM，未测得模型准确率。
+
+| 每 5,000 段窗口上限 | 英中选窗数 | 英中剩余 / 2,619 | 日中选窗数 | 日中剩余 / 1,452 |
+| ---: | ---: | ---: | ---: | ---: |
+| 0 | 0 | 218 | 0 | 74 |
+| 50 | 26 | 195 | 14 | 47 |
+| 125 | 65 | 132 | 36 | 24 |
+| 250 | 130 | 32 | 72 | 1 |
+
+在最后一行预算下，把扰动平移 13 段后，英中和日中分别剩 55、29 段，说明结果对位置敏感。旧的 8 步上限会切断部分可修窗口。将疑点窗口扩大到 12 步后，按原 8 步方案的请求字节总量封顶（英中 827,908 字节、日中 489,723 字节），默认位置剩余错配分别从 102 降到 87、从 22 降到 12。不能把这组开发数据外推到新作品。

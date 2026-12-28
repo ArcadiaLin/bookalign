@@ -28,11 +28,18 @@ def test_window_budget_and_shared_endpoints():
     assert all(x.stop <= y.start for x, y in zip(windows, windows[1:]))
     assert any(w.reasons == ("spot_check",) for w in windows)
     for w in windows:
-        assert 1 <= w.stop - w.start <= 8
+        assert 1 <= w.stop - w.start <= (8 if "spot_check" in w.reasons else 12)
         assert w.candidates[0] == steps[w.start:w.stop]
         assert len(w.candidates) == len(set(w.candidates)) <= 5
         for path in w.candidates:
             assert decode(encode(path), w.source_stop-w.source_start, w.target_stop-w.target_start) == path
+
+
+def test_adjacent_low_margin_regions_can_share_one_repair_boundary():
+    n = 20
+    scores = tuple(0.2 if i in {5, 10} else 4.0 for i in range(n))
+    window, = review_windows(["a"] * n, ["b"] * n, ((1, 1),) * n, scores, rules=True, stride=0)
+    assert (window.start, window.stop) == (2, 14)
 
 
 def test_no_forced_questions_for_an_obvious_editorial_insertion():

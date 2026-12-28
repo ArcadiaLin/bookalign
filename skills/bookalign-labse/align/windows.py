@@ -49,10 +49,10 @@ def _candidate_paths(model, original, count, diverse):
 
 
 def _intervals(flags: dict, total: int, stride: int):
-    """Grow suspect steps by two neighbours, then fill long quiet gaps."""
+    """Group nearby risks with context, then fill long quiet gaps with sparse checks."""
     merged = []
     for index in flags:
-        start, stop = max(0, index - 2), min(total, index + 3)
+        start, stop = max(0, index - 3), min(total, index + 4)
         if merged and start <= merged[-1][1]:
             merged[-1] = (merged[-1][0], stop)
         else:
@@ -65,8 +65,10 @@ def _intervals(flags: dict, total: int, stride: int):
                 if length >= 6:
                     offset = pos + max(0, (length - 8) // 2)
                     yield offset, offset + min(length, 8), ("spot_check",)
-        for pos in range(start, stop, 8):
-            end = min(pos + 8, stop)
+        # A compensating omission and insertion may be far apart. Leave room
+        # for both to fall inside one fixed-boundary question.
+        for pos in range(start, stop, 12):
+            end = min(pos + 12, stop)
             reasons = tuple(sorted({flags[k] for k in range(pos, end) if k in flags}))
             if reasons:
                 yield pos, end, reasons

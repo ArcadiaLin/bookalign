@@ -118,21 +118,24 @@ def measure(case: Case, prediction: Steps) -> dict:
     }
 
 
-def _links_available(window: Window, reference) -> bool:
+def reference_links(window: Window, reference) -> Steps | None:
+    """Reconstruct one whole reference window from legal link choices, if possible."""
     i, k = window.source_start, window.source_stop
     j, l = window.target_start, window.target_stop
     links = [(r.start - j, r.stop - j) if r else None for r in reference[0][i:k]]
     if not any(links) or len(window.candidates) < 2:
-        return False
+        return None
     choices = link_options(window.candidates[0])
     if not all(link in options.values() for link, options in zip(links, choices, strict=True)):
-        return False
+        return None
     try:
         path = path_from_links(links, l - j)
     except ValueError:
-        return False
+        return None
     _, right = correspondences(path)
-    return [range(r.start + i, r.stop + i) for r in right] == reference[1][j:l]
+    if [range(r.start + i, r.stop + i) for r in right] != reference[1][j:l]:
+        return None
+    return path
 
 
 def _review_coverage(row: dict, windows: list[Window], case: Case) -> None:
@@ -151,7 +154,7 @@ def _review_coverage(row: dict, windows: list[Window], case: Case) -> None:
                 acceptable.append(index)
         reports.append({
             **window.summary(), "acceptable": acceptable,
-            "links_available": any(_links_available(window, ref) for ref in references),
+            "links_available": any(reference_links(window, ref) is not None for ref in references),
             "source_errors": sum(i <= x < k for x in row["source_errors"]),
             "target_errors": sum(j <= x < l for x in row["target_errors"]),
         })

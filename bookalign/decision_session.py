@@ -36,7 +36,10 @@ class JevBackend:
     def accepts(self, query: Query) -> bool:
         # Conservative local size guard for atypically long paragraphs.
         # This is not a tokenizer and is never used for billing.
-        return len(self._body(query)) <= 24_000
+        return self.request_bytes(query) <= 24_000
+
+    def request_bytes(self, query: Query) -> int:
+        return len(self._body(query))
 
     def decide(self, query: Query) -> dict:
         token = os.environ.get("TYPESAFE_API_KEY")
