@@ -61,10 +61,19 @@ def _features(texts: list[str]) -> list[list[_Features]]:
 class LengthCosts:
     """Reuse one length ratio for a complete slice and its local alternatives."""
 
-    def __init__(self, source: list[str], target: list[str], *, rules: bool, ratio: float | None = None):
+    def __init__(
+        self, source: list[str], target: list[str], *, rules: bool,
+        ratio: float | None = None, use_questions: bool | None = None,
+    ):
         self.n, self.m = len(source), len(target)
         self.src, self.tgt = _features(source), _features(target)
         self.rules = rules
+        # Editions can mark questions very differently. Ignore this cue when
+        # fewer than two thirds could possibly match across the whole slice.
+        if use_questions is None:
+            counts = [sum(x.question for x in side[1]) for side in (self.src, self.tgt)]
+            use_questions = min(counts) > 0 and 3 * min(counts) >= 2 * max(counts)
+        self.use_questions = use_questions
         if ratio is None:
             src_total = sum(x.size for x in self.src[1] if not (rules and x.addition))
             tgt_total = sum(x.size for x in self.tgt[1] if not (rules and x.addition))
@@ -88,7 +97,7 @@ class LengthCosts:
         if self.rules:
             if left.numbers != right.numbers:
                 score += 5.0 if left.numbers and right.numbers else 3.0
-            if left.question != right.question:
+            if self.use_questions and left.question != right.question:
                 score += 1.0
             if left.addition != right.addition:
                 score += 6.0

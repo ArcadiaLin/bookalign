@@ -60,6 +60,16 @@ def test_equal_lengths_can_be_wrong_with_large_margins():
     assert min(result.margins) > 1
 
 
+def test_questions_only_count_when_both_editions_use_similar_punctuation():
+    source = ["帰ったか。", "家にいたか。", "ああ。"]
+    target = ["回去了吗？", "在家吗？", "嗯。"]
+    plain = LengthCosts(source, target, rules=False)
+    gated = LengthCosts(source, target, rules=True)
+    assert not gated.use_questions
+    assert plain.cost(0, 0, 0) == gated.cost(0, 0, 0)
+    assert LengthCosts(["何？", "いつ？"], target, rules=True).use_questions
+
+
 def _write_books(tmp_path):
     left, right = tmp_path / "source.epub", tmp_path / "target.epub"
     src = _book("S", "ja", [("第一章", "<p>夏です。暑い。</p><p>晴れた。</p>")])

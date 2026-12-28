@@ -1,0 +1,77 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "id": "ja-lighthouse", "language": "ja", "category": "clean",
+      "source": ["潮が引くと、灯台まで細い道が現れる。", "道の両側には貝殻が光っていた。", "「急ごう」", "兄は靴を脱いで、先に渡った。", "私の足首を冷たい水が包んだ。"],
+      "target": ["退潮时，会露出一条通往灯塔的小路。", "路两边，贝壳闪闪发亮。", "“快走吧。”", "哥哥脱下鞋，先走了过去。", "冰凉的水没过了我的脚踝。"],
+      "gold": ["1:1 1:1 1:1 1:1 1:1"]
+    },
+    {
+      "id": "en-orchard", "language": "en", "category": "clean",
+      "source": ["In March we rented the orchard behind the old school.", "We had no idea how to grow pears.", "The first person to offer advice was a boy of nine.", "He lent us a ladder and showed us where the robins nested."],
+      "target": ["三月，我们租下了老校舍后面的果园。", "我们根本不懂怎么种梨。", "第一个来指点我们的，竟是个九岁的小男孩。", "他借给我们一把梯子，还指给我们看知更鸟在哪儿筑巢。"],
+      "gold": ["1:1 1:1 1:1 1:1"]
+    },
+    {
+      "id": "ja-rain", "language": "ja", "category": "merge",
+      "source": ["雨はいつの間にかやんでいた。", "彼は傘を閉じた。", "そして静かに歩き出した。", "角の花屋はまだ開いていた。"],
+      "target": ["不知什么时候，雨已经停了。", "他收起伞，默默地迈开了脚步。", "拐角处的花店还开着。"],
+      "gold": ["1:1 2:1 1:1"]
+    },
+    {
+      "id": "en-suitcase", "language": "en", "category": "split",
+      "source": ["At dawn the lamps went out.", "I lifted the suitcase onto the bench, undid the two rusty buckles and found a bundle of letters under a child's coat.", "Every envelope bore my name."],
+      "target": ["黎明时分，灯灭了。", "我把箱子拎到长凳上，解开两枚生了锈的搭扣。", "一件孩子的外套底下，藏着一捆信。", "每个信封上都写着我的名字。"],
+      "gold": ["1:1 1:2 1:1"]
+    },
+    {
+      "id": "ja-mailbox", "language": "ja", "category": "balanced-shift",
+      "source": ["赤い郵便箱。", "白い自転車。", "黒い革の靴。", "青い空の下。", "古い石の橋。", "遠い汽笛だ。", "小さな漁船。", "静かな港町。"],
+      "target": ["红色的邮筒。", "黑色的皮鞋。", "蓝色天空下。", "古老的石桥。", "远处汽笛声。", "小小的渔船。", "归来的船夫。", "安静的港镇。"],
+      "gold": ["1:1 1:0 1:1 1:1 1:1 1:1 1:1 0:1 1:1"]
+    },
+    {
+      "id": "en-platform", "language": "en", "category": "balanced-shift",
+      "source": ["We arrived early.", "I paid for tea.", "We took train 17.", "We left at 8:45.", "Our seats were 41 and 42.", "I fell asleep.", "I heard a bell."],
+      "target": ["我们到得很早。", "坐的是17次车。", "8:45 开车。", "座位是41和42号。", "我睡着了。", "天已经黑了。", "我听到铃声。"],
+      "gold": ["1:1 1:0 1:1 1:1 1:1 1:1 0:1 1:1"]
+    },
+    {
+      "id": "ja-dialogue", "language": "ja", "category": "dialogue",
+      "source": ["「鍵は？」", "「ないよ」", "「ほんとに？」", "「うん」", "「じゃ、ここで待つしかないね」", "二人は玄関先に座り込んだ。"],
+      "target": ["“钥匙呢？”", "“没有啊。”", "“真的？”“嗯。”", "“那咱们只好在这里等了。”", "两个人就在门口坐了下来。"],
+      "gold": ["1:1 1:1 2:1 1:1 1:1"]
+    },
+    {
+      "id": "en-dialogue", "language": "en", "category": "dialogue",
+      "source": ["“Who's there?”", "“Me.”", "“Which me?”", "“Your brother,” he whispered.", "I opened the door."],
+      "target": ["“谁在那儿？”", "“我。”", "“哪个我？”", "“你哥。”", "他低声说。", "我打开了门。"],
+      "gold": ["1:1 1:1 1:1 1:2 1:1"]
+    },
+    {
+      "id": "ja-station", "language": "ja", "category": "insertion",
+      "source": ["駅前には誰もいなかった。", "時計は７時を指していた。", "改札口に小さな猫がいた。", "その首に赤い鈴がついていた。"],
+      "target": ["车站前一个人也没有。", "钟指着7点。", "译注：这里采用的是当时的地方时间，与今日的标准时间略有不同。", "检票口有只小猫。", "脖子上系着一个红铃铛。"],
+      "gold": ["1:1 1:1 0:1 1:1 1:1"]
+    },
+    {
+      "id": "en-clock", "language": "en", "category": "omission",
+      "source": ["A clock was ticking in the dark.", "On its back a faded label gave the name of a shop in Exeter and a date that nobody in the family remembered.", "We sat down.", "The room smelled of wax."],
+      "target": ["黑暗中一只钟嘀嗒作响。", "我们坐下了。", "屋里有股蜡的气味。"],
+      "gold": ["1:1 1:0 1:1 1:1"]
+    },
+    {
+      "id": "ja-bridge", "language": "ja", "category": "restructure",
+      "source": ["橋を渡りきると、", "急に風が強くなった。", "帽子が飛んだ。"],
+      "target": ["刚走过桥。", "风一下子大了起来。", "帽子被吹走了。"],
+      "gold": ["1:1 1:1 1:1", "2:2 1:1"]
+    },
+    {
+      "id": "en-edge", "language": "en", "category": "insertion",
+      "source": ["The ferry was gone.", "We walked home in the rain.", "Mother had left the door open."],
+      "target": ["编者按：本章据手稿补录。", "渡船已经走了。", "我们冒雨走回家。", "母亲一直留着门。"],
+      "gold": ["0:1 1:1 1:1 1:1"]
+    }
+  ]
+}
