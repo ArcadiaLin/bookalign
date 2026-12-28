@@ -97,4 +97,15 @@ For a long shift crossing automatic windows, add `--pair-range 2 21` to inspect 
 
 Use `--mode audit` to check existing pairings with a single yes/no question per window. Up to four windows share a request. Use `--audit-batch-size 1` for separate contexts. The cache matches entire batches. With recorded answers, pass `--flags-only` to `scripts/inspect_review.py` to see just disagreements or proposed changes. Check unanswered windows separately and sample agreements. Audit never proposes changes. Use `--mode links` or `--mode paths` for suggestions.
 
-Only when the user has approved sharing selected passages with TypeSafe and a spending cap, use `--dm jev` with `TYPESAFE_API_KEY` in the environment and explicit `--max-requests`, `--max-input-tokens` and `--max-usd`. These limits apply to one invocation. Do not loop to bypass them. The conservative token reserve can stop a run early. Record `usage`. Treat suggested links and paths as advice and leave conflicts open. A DM response never changes the alignment by itself.
+For Gemini, the offline equivalent is `--dm gemini-replay`. Try an existing cache before making a paid request.
+
+```sh
+python SKILL/review.py draft/alignment.json --mode cascade --dm gemini-replay --cache-dir decisions --output cascade.json --html cascade.html
+python SKILL/scripts/inspect_review.py draft/alignment.json cascade.json --below-agreement 0.5 --limit 3 --max-chars 0
+```
+
+`cascade` screens first, then asks for detailed translation choices when the probability of agreement is below 0.5. `--followup-batch-size` controls how many suspects share a request (1–4, default 1). Low-confidence `alternative_path` entries only support human comparison. They appear alongside flags and suggestions with `--flags-only`. For a cheaper first pass use `audit` and sort by `--below-agreement`. Check `unscored` and missed follow-ups separately.
+
+Send passages only with user authorization for the provider, material and spending limit. Use `--dm gemini` with `GEMINI_API_KEY` or an explicit `--env-file path/to/.env` for Google Gemini Decision 1. The file may specify the pinned model and Google Decisions endpoint or an optional `GEMINI_PROXY`. For Jev use `--dm jev` with `TYPESAFE_API_KEY` in the environment. Keep keys out of commands, artifacts and messages.
+
+Set `--max-requests`, `--max-input-tokens` and `--max-usd` within the agreed limits. Each call reserves a full context (262,144 tokens for Gemini, 65,536 for Jev) until usage is known. If a cap cannot cover the reserve, report that no new request is possible under that cap. Both steps share one invocation's budget. Do not loop to bypass it. Report new requests, input tokens, estimated cost, cache hits and any unconfirmed reservations separately. A DM response never changes the alignment by itself.

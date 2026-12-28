@@ -61,7 +61,9 @@ Bertalign 的固定 `1.0` 标为 `placeholder`，缺少类型的旧记录标为 
 
 [决策问题](bookalign/decisions.py) 提供三种粒度。`audit` 只问当前关系是否成立，多窗可共享一个请求。`links` 逐段选择译文范围，由本地程序重建单调路径并拒绝冲突。`paths` 选择整条路径。候选可能全部错误。程序对不确定、矛盾、无缓存和超预算分别记录原因，保留原路径。
 
-默认 `--dm off`。可注入一个 [DecisionBackend](bookalign/decisions.py)，由 [DecisionSession](bookalign/decision_session.py) 管理缓存、请求、Token 和费用。预算按一次运行计算。请求失败会停止后续远程调用。阈值是待验证的建议策略，未经小说人工样本校准。参数和成本见[决策复核说明](docs/decision-review.md)。
+`cascade` 复用筛查和逐段判断。先按风险与抽检顺序筛查，再按同意原路径的概率从低到高追问低于 0.5 的窗口。追问通常在选项中写出译文，单窗超长时退回编号。合批时每个窗口有独立的问题前缀，校验全部应答后再拆回窗口。低置信的合法路径只作备选，原始配对不变。
+
+默认 `--dm off`。可注入一个 [DecisionBackend](bookalign/decisions.py)，由 [DecisionSession](bookalign/decision_session.py) 管理缓存、请求、Token 和费用。Jev 发送结构化 `state`，[Gemini](bookalign/gemini.py) 发送序列化的 `input`，将 `usage.total_input_tokens` 转为共享输入计数。Gemini 通常不回显模型 ID，缓存采用请求时的固定型号。预算按一次运行计算，筛查、追问共用。请求失败会停止后续远程调用。阈值未经小说人工样本校准。参数和成本见[决策复核说明](docs/decision-review.md)。
 
 [离线校对页](bookalign/review_template.html) 用文本节点显示片段。导出的补丁绑定对齐文件字节指纹、窗口边界和原路径。应用时重算可编辑范围，验证两侧数量及顺序，拒绝重叠、跨任务和覆盖人工锁。结果另存为新文件。要恢复早期状态，请保留先前的 JSON 和补丁。
 

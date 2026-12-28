@@ -92,10 +92,18 @@ uv run --locked python -m bookalign.review out/alignment.json --mode audit --out
 ```
 
 - `audit` 把多处现有配对放进一次请求，每处只判断是否对应。
+- `cascade` 先筛查，只对同意概率低于 0.5 的窗口追问逐段配对。低把握的备选须人工判断。
 - `links` 逐段选择译文范围，`paths` 比较整条配对路径。两者可以给出建议。
-- `--dm off` 为默认，`--dm replay` 仅读缓存。显式启用 `--dm jev` 会把选中的正文片段发给第三方并可能收费。使用前请阅读[预算、隐私和概率说明](docs/decision-review.md)。
+- `--dm off` 为默认。`--dm gemini-replay` 和 `--dm replay` 分别仅读 Gemini 和 Jev 缓存。显式启用 `--dm gemini --env-file .env` 或 `--dm jev` 会发送选中的正文片段并可能收费。使用前请阅读[预算、隐私和概率说明](docs/decision-review.md)。
 
-目前模型建议都需要人工确认。评测记录区分本地算法实测、理想选择上限和缓存回放。尚无独立小说集上的在线 DM 或 LaBSE 对照结果。
+**免密钥体验 Gemini。** 仓库提供了 [12 个原创片段的实测记录](benchmarks/gemini_replay/README.md)。以下两步可离线打开含模型判断的校对页。第一步只需执行一次，已存在的文件不会被覆盖。
+
+```sh
+uv run --locked python -m benchmarks.decision_eval out/dm/fixture.json
+uv run --locked python -m bookalign.review out/dm/fixture.json --output out/dm/report.json --html out/dm/review.html --mode cascade --followup-batch-size 4 --dm gemini-replay --cache-dir benchmarks/gemini_replay
+```
+
+打开 `out/dm/review.html`，点击「有分歧」并切换到「模型备选（证据不足）」。这次回放中的 6 个备选都与标注一致，均未超过建议阈值。模型不会自动修改配对。尚无独立小说集上的在线 DM 或 LaBSE 对照结果。
 
 ## 句级对齐与版式
 
