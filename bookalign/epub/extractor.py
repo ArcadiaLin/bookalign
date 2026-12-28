@@ -945,33 +945,26 @@ def _build_span_boundaries(spans: list[TextSpan]) -> list[tuple[int, int, TextSp
 
 
 def _sentence_ranges(full_text: str, sentences: list[str]) -> list[tuple[int, int, str]]:
-    ranges: list[tuple[int, int, str]] = []
-    search_from = 0
-
+    """Project split points only if they account for the entire paragraph, in order."""
+    # Splitters can normalize spaces (even inserting one before a closing quote).
+    # Never search past a mismatch: doing so can drop a leading or trailing sentence.
+    whole = [(0, len(full_text), full_text)] if full_text else []
+    cursor = 0
+    ranges = []
     for sentence in sentences:
-        if not sentence:
+        if not sentence.strip():
             continue
-        sent_start = full_text.find(sentence, search_from)
-        if sent_start < 0:
-            stripped = sentence.strip()
-            if stripped:
-                sent_start = full_text.find(stripped, search_from)
-                sentence = stripped if sent_start >= 0 else sentence
-        if sent_start < 0:
-            continue
-        sent_end = sent_start + len(sentence)
-        ranges.append((sent_start, sent_end, full_text[sent_start:sent_end]))
-        search_from = sent_end
-
-    if not ranges:
-        return []
-
-    merged: list[tuple[int, int, str]] = []
-    for idx, (start, end, _) in enumerate(ranges):
-        next_start = ranges[idx + 1][0] if idx + 1 < len(ranges) else len(full_text)
-        adjusted_end = max(end, next_start if idx + 1 < len(ranges) else end)
-        merged.append((start, adjusted_end, full_text[start:adjusted_end].strip()))
-    return [item for item in merged if item[2]]
+        start = cursor
+        for char in sentence:
+            if char.isspace():
+                continue
+            if cursor == len(full_text) or char != full_text[cursor]:
+                return whole
+            cursor += 1
+            while cursor < len(full_text) and full_text[cursor].isspace():
+                cursor += 1
+        ranges.append((start, cursor, full_text[start:cursor].strip()))
+    return ranges if cursor == len(full_text) else whole
 
 
 def _split_paragraph_sentences(

@@ -18,6 +18,7 @@ from bookalign.epub.cfi import parse_item_xml, resolve_cfi
 from bookalign.epub.debug_report import generate_report
 from bookalign.epub.extractor import (
     _collect_text_spans,
+    _sentence_ranges,
     _segment_extraction_decision,
     _should_emit_segment,
     collect_debug_spans,
@@ -261,6 +262,15 @@ def test_collect_text_spans_inserts_space_between_latin_inline_fragments():
     paragraph = root.xpath('.//*[local-name()="p"]')[0]
     spans = _collect_text_spans(paragraph, root.getroottree(), TagFilterConfig())
     assert ''.join(span.text for span in spans).strip() == 'works. Despite these efforts'
+
+
+def test_sentence_ranges_keep_original_text_when_a_splitter_changes_spaces_or_drops_text():
+    text = '“Wait!  Stop!”'
+    assert _sentence_ranges(text, ['“Wait!', 'Stop! ”']) == [
+        (0, 8, '“Wait!'), (8, len(text), 'Stop!”'),
+    ]
+    for incomplete in (['“Wait!'], ['Stop!”'], ['“Wait!', 'Go!”']):
+        assert _sentence_ranges(text, incomplete) == [(0, len(text), text)]
 
 
 def test_extract_segments_sentences_keep_paragraph_anchor_metadata():
